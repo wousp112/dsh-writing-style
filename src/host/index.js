@@ -135,7 +135,11 @@ export function apply(ctx) {
         messages: [{ role: 'user', content: [{ type: 'text', text }] }],
       })) {
         if (chunk.type === 'text-delta') out += chunk.text ?? ''
-        if (chunk.type === 'finish' && chunk.reason?.kind !== 'stop') throw new Error(`模型没有正常结束（${chunk.reason?.kind ?? '未知'}）`)
+        if (chunk.type === 'finish' && chunk.reason?.kind !== 'stop') {
+          const f = chunk.reason?.failure
+          const detail = [f?.code, f?.status, f?.message].filter(x => x !== undefined && x !== '').join(' ')
+          throw new Error(`模型没有正常结束（${chunk.reason?.kind ?? '未知'}${detail ? `：${detail.slice(0, 300)}` : ''}）`)
+        }
       }
       return out
     }

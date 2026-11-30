@@ -1,6 +1,6 @@
 {
   "name": "dsh-writing-style",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "description": "语言风格卡：让 DeepSeek Harness 从你亲手写过的文字和每一次改稿里学会你的写法。Style Card for DSH: learns your writing style from your own texts and edits, stored as local plain files.",
   "type": "module",
   "license": "MIT",
