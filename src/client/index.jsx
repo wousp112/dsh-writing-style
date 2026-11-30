@@ -1,0 +1,675 @@
+// DSH 语言风格卡插件：界面侧入口。
+// 入口：回复下方操作行的「改稿并记住」按钮、编辑框、候选规则确认卡、输入框切卡、左侧栏的风格卡页面。
+import React, { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import css from './style.css'
+import { localize, tr } from './i18n.js'
+
+export const name = 'style-card-client'
+export const inject = ['slots']
+
+const PAGE_ID = 'dsh-writing-style.cards'
+const h = localize(React.createElement)
+
+// ---------- 小工具 ----------
+
+/** 官方组件库由宿主提供；取不到时退回最朴素的实现，保证不抛错。 */
+function primitives() {
+  try { return require('@deepseek-ai/dsh-client-ui-primitives') ?? {} } catch { return {} }
+}
+
+/** 调 Host 路由。桌面版页面地址是 dsh-app://app/，所以用相对 baseURI 的地址。 */
+async function api(op, body = {}) {
+  const base = document.baseURI.replace(/[?#].*$/, '').replace(/[^/]*$/, '')
+  const res = await fetch(new URL(`api/style-card/${op}`, base), {
+    method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  })
+  const data = await res.json().catch(() => null)
+  // 404：页面已经换成新版，Host 还是上次启动时加载的旧代码，新接口不存在。
+  if (res.status === 404) throw new Error('插件刚更新，重启 DeepSeek Harness 后生效')
+  if (data === null || data.ok !== true) throw new Error(data?.error ?? `请求失败（${res.status}）`)
+  return data
+}
+
+function createStore(initial) {
+  let state = initial
+  const listeners = new Set()
+  return {
+    getSnapshot: () => state,
+    subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn) },
+    set: (patch) => { state = { ...state, ...(typeof patch === 'function' ? patch(state) : patch) }; for (const fn of listeners) fn() },
+  }
+}
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true } catch { /* 退回旧办法 */ }
+  try {
+    const area = document.createElement('textarea')
+    area.value = text
+    area.style.cssText = 'position:fixed;opacity:0'
+    document.body.appendChild(area)
+    area.select()
+    const ok = document.execCommand('copy')
+    area.remove()
+    return ok
+  } catch { return false }
+}
+
+/** 找到某条回复所在轮次的收尾节点。 */
+function findTail(snapshot, match) {
+  try {
+    for (const key of snapshot.order ?? []) {
+      const node = snapshot.nodes.get(key)
+      if (node?.kind === 'turn-tail' && match(node.data)) return node.data
+    }
+  } catch { /* 快照结构与预期不符：当作取不到 */ }
+  return undefined
+}
+const blocksText = closing => (closing?.blocks ?? []).flatMap(b => (b.kind === 'text' ? [b.text ?? ''] : [])).join('').trim()
+/** 按 messageId 取这一轮最终回复的正文。 */
+const replyText = (snapshot, messageId) => blocksText(findTail(snapshot, d => d.closing?.finalNode?.messageId === messageId)?.closing)
+
+/**
+ * 到这一轮为止，这个会话里模型有没有读过风格卡。
+ * 读过之后的每一轮都算：用户接着说“再短一点”时模型不会重新读卡，但那仍然是在改同一篇稿。
+ */
+function turnUsedCard(snapshot, turn) {
+  try {
+    for (const key of snapshot.order ?? []) {
+      const node = snapshot.nodes.get(key)
+      const root = node?.data?.root
+      if (node?.kind === 'tool-call' && root?.name === 'style_card_load' && (root.turn ?? 0) <= turn) return true
+    }
+  } catch { /* 当作没用过 */ }
+  return false
+}
+
+const PencilIcon = () => h('svg', { viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+  h('path', { d: 'M10.9 2.6l2.5 2.5-7.6 7.6-3.1.6.6-3.1 7.6-7.6z' }), h('path', { d: 'M9.6 3.9l2.5 2.5' }))
+const CardIcon = ({ size = 16 }) => h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+  h('rect', { x: 2.2, y: 3, width: 11.6, height: 10, rx: 2 }), h('path', { d: 'M5 6.5h6M5 9.5h3.5' }))
+
+// ---------- 回复下方的入口 ----------
+
+/** 操作行里的图标按钮。本轮用过风格卡时让位给上方的文字按钮，不重复出现。 */
+function EditAction({ messageId, useChat, openEditor }) {
+  const text = useChat(snapshot => replyText(snapshot, messageId))
+  const usedCard = useChat((snapshot) => {
+    const data = findTail(snapshot, d => d.closing?.finalNode?.messageId === messageId)
+    return data !== undefined && turnUsedCard(snapshot, data.turn)
+  })
+  const { Tooltip } = primitives()
+  if (!text || usedCard) return null
+  const button = h('button', {
+    type: 'button', className: 'sc-action', 'aria-label': '改稿并记住',
+    onClick: () => openEditor({ messageId, draft: text }),
+  }, h(PencilIcon))
+  return Tooltip ? h(Tooltip, { label: '改稿并记住', side: 'bottom' }, button) : button
+}
+
+/** 操作行上方的文字按钮。只在本轮读过风格卡的回复下出现。 */
+function TailEdit({ turn: location, useChat, openEditor }) {
+  // 宿主给的是轮次对象（rc.1 起），兼容直接给数字的情况。
+  const turn = typeof location === 'number' ? location : location?.turn
+  const usedCard = useChat(snapshot => turnUsedCard(snapshot, turn))
+  const messageId = useChat(snapshot => findTail(snapshot, d => d.turn === turn)?.closing?.finalNode?.messageId ?? '')
+  const text = useChat(snapshot => blocksText(findTail(snapshot, d => d.turn === turn)?.closing))
+  if (!usedCard || !messageId || !text) return null
+  return h('div', { className: 'sc-tail' },
+    h('button', { type: 'button', className: 'sc-tail-btn', onClick: () => openEditor({ messageId, draft: text }) }, h(PencilIcon), '改稿并记住'))
+}
+
+// ---------- 编辑框 + 候选规则确认卡 ----------
+
+function RuleCandidate({ item, cardId, onDone }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  const act = async (action) => {
+    setBusy(true)
+    try { await api('pending/resolve', { cardId, pendingId: item.id, action }); onDone(item.id) } catch (e) { setError(e.message); setBusy(false) }
+  }
+  return h('div', { className: 'sc-rule' },
+    h('div', { className: 'sc-rule-title' }, item.rule),
+    (item.before || item.after) && h('p', { className: 'sc-pair' }, h('s', null, item.before), h('span', { 'aria-hidden': true }, '→'), h('span', null, item.after)),
+    item.conflicts?.length > 0 && h('div', { className: 'sc-conflict' },
+      h('span', null, '会替换你之前的这条，可随时恢复'),
+      item.conflicts.map(c => h('span', { key: c.rule_id, className: 'sc-conflict-old' }, c.rule ?? c.rule_id))),
+    error && h('span', { className: 'sc-error' }, error),
+    h('div', { className: 'sc-row' },
+      h('button', { type: 'button', className: 'sc-btn sc-btn-primary', disabled: busy, onClick: () => act('accept') }, '加入风格卡'),
+      h('button', { type: 'button', className: 'sc-btn', disabled: busy, onClick: () => act('ignore') }, '忽略')))
+}
+
+function Overlay({ useEditor, useCards, close, setDraft, commit, retryCopy, dismissResult, resolveOne, acceptAll }) {
+  const state = useEditor(s => s)
+  const cards = useCards(s => s.cards)
+  const { Modal } = primitives()
+  const open = state.editing !== null
+  const changed = open && state.editing.text !== state.editing.draft
+  // 剪贴板写入失败时编辑框不关，让用户能拿到终稿。改法已经在后台提炼，不会重复记。
+  const copyFailed = open && state.editing.copyFailed === true
+  const footer = copyFailed
+    ? h('div', { className: 'sc-row sc-row-between' },
+      h('span', { className: 'sc-error' }, '没能复制，请再试一次或手动全选复制'),
+      h('button', { type: 'button', className: 'sc-btn sc-btn-primary sc-btn-lg', onClick: retryCopy }, '再复制一次'))
+    : h('div', { className: 'sc-row sc-row-between' },
+      h('button', { type: 'button', className: 'sc-link', disabled: !changed, onClick: () => setDraft(state.editing.draft) }, '还原初稿'),
+      h('button', { type: 'button', className: 'sc-btn sc-btn-primary sc-btn-lg', onClick: commit }, '复制终稿 & 记住改法'))
+  const body = open && h('div', { className: 'sc-editor-body' },
+    h('textarea', {
+      className: 'sc-textarea', 'aria-label': '终稿', autoFocus: true, value: state.editing.text,
+      readOnly: copyFailed, onChange: e => setDraft(e.target.value),
+      onKeyDown: (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (copyFailed) retryCopy(); else commit() } },
+    }),
+    h('p', { className: 'sc-hint' }, '改成你会发出去的样子'))
+  const editor = Modal
+    ? h(Modal, { open, title: '改稿并记住', closeLabel: '关闭', onClose: close, className: 'sc-editor', footer }, body)
+    : open && createPortal(h('div', { className: 'sc-float', style: { bottom: '20%', width: 'min(680px, calc(100vw - 40px))' } },
+      h('div', { className: 'sc-float-head' }, '改稿并记住', h('button', { type: 'button', className: 'sc-x', onClick: close }, '×')), body, footer), document.body)
+
+  const r = state.result
+  // 没有要用户处理的东西时，提示自己消失。
+  const idle = r !== null && r.status === 'done' && r.candidates.length === 0
+  useEffect(() => {
+    if (!idle) return undefined
+    const timer = setTimeout(dismissResult, 4000)
+    return () => clearTimeout(timer)
+  }, [idle])
+  const title = r === null ? ''
+    : r.status === 'working' ? (r.copied ? '已复制终稿，正在看你改了什么…' : '正在看你改了什么…')
+      : r.status === 'error' ? '没能提炼这次的改法'
+        : r.candidates.length > 0 ? `学到 ${r.candidates.length} 条写法`
+          : r.unchanged ? '已复制终稿' : '已复制。这次改的是内容，没有新写法'
+  const float = r !== null && createPortal(h('div', { className: 'sc-float', role: 'status' },
+    h('div', { className: 'sc-float-head' }, h('span', null, title),
+      h('button', { type: 'button', className: 'sc-x', 'aria-label': '关闭', onClick: dismissResult }, '×')),
+    r.status === 'error' && h('span', { className: 'sc-error' }, r.error),
+    r.status === 'done' && r.candidates.length > 0 && cards.length > 1
+      && h('span', { className: 'sc-sub' }, `记到「${cards.find(c => c.id === r.cardId)?.name ?? r.cardId}」`),
+    r.status === 'done' && r.candidates.map(item => h(RuleCandidate, { key: item.id, item, cardId: r.cardId, onDone: resolveOne })),
+    r.status === 'done' && r.candidates.length > 1 && h('button', { type: 'button', className: 'sc-link', onClick: acceptAll }, '全部加入')), document.body)
+  return h(React.Fragment, null, editor, float)
+}
+
+// ---------- 输入框左侧的切卡入口（只有 ≥2 张卡时出现） ----------
+
+function CardChip({ sessionId, useCards, refresh }) {
+  const cards = useCards(s => s.cards)
+  const [selected, setSelected] = useState(null)
+  const [open, setOpen] = useState(false)
+  const rootRef = useRef(null)
+  useEffect(() => {
+    refresh()
+    api('selection', { sessionId }).then(d => setSelected(d.cardId)).catch(() => {})
+  }, [sessionId])
+  useEffect(() => {
+    if (!open) return undefined
+    const onDown = (e) => { if (!rootRef.current?.contains(e.target)) setOpen(false) }
+    const onKey = (e) => { if (e.key === 'Escape') setOpen(false) }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey) }
+  }, [open])
+  if (cards.length < 2) return null
+  // 没有手动指定时，由模型按每张卡的「什么时候用」自己挑。
+  const current = cards.find(c => c.id === selected) ?? null
+  const choose = (cardId) => {
+    setOpen(false)
+    setSelected(cardId)
+    api('select', { sessionId, cardId }).catch(() => {})
+  }
+  const item = (id, name, note) => h('button', { key: id ?? 'auto', type: 'button', role: 'menuitemradio', 'aria-checked': id === (current?.id ?? null), className: `sc-menu-item${id === (current?.id ?? null) ? ' sc-menu-on' : ''}`, onClick: () => choose(id) },
+    h('span', null, name), note && h('small', null, note))
+  return h('div', { className: 'sc-chip-wrap', ref: rootRef },
+    h('button', { type: 'button', className: 'sc-chip', 'aria-haspopup': 'menu', 'aria-expanded': open, title: '这个会话写稿时用哪张语言风格卡', onClick: () => setOpen(!open) },
+      h(CardIcon, { size: 14 }), current ? current.name : '风格卡：自动'),
+    open && h('div', { className: 'sc-menu', role: 'menu' },
+      h('div', { className: 'sc-menu-title' }, '这个会话用哪张风格卡'),
+      item(null, '自动', '按内容挑'),
+      cards.map(c => item(c.id, c.name, c.whenToUse))))
+}
+
+// ---------- 左侧栏的风格卡页面 ----------
+
+const day = iso => { try { const d = new Date(iso); return `${d.getMonth() + 1} 月 ${d.getDate()} 日` } catch { return '' } }
+const percent = x => `${Math.round(x * 100)}%`
+const mean = xs => xs.reduce((a, b) => a + b, 0) / xs.length
+
+function ImportBox({ cardId, onDone, hero = false, onCancel }) {
+  const [raw, setRaw] = useState('')
+  const [items, setItems] = useState(null) // 只有发现可疑段落时才出现：[{ text, label, why, keep }]
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  const [over, setOver] = useState(false)
+  const fileRef = useRef(null)
+  const LABEL = { other: '像是转发或引用', ai: '像是 AI 写的' }
+  // 用单独一行 --- 或两个以上空行分篇；都没有就当成一篇。
+  const split = text => text.split(/\n\s*\n\s*\n+|\n\s*-{3,}\s*\n/).map(t => t.trim()).filter(t => t !== '')
+  const save = async (texts) => {
+    await api('import/commit', { cardId, texts, source: 'paste' })
+    setRaw(''); setItems(null); onDone(texts.length)
+  }
+  const submit = async () => {
+    const texts = split(raw)
+    if (texts.length === 0) return
+    setBusy(true); setError(null)
+    try {
+      let labels
+      try { labels = (await api('import/analyze', { texts })).labels } catch { labels = null }
+      // 全是本人写的：直接入卡，不多问一步。有可疑的才请用户确认。
+      if (labels !== null && labels.every(l => l.label === 'self')) await save(texts)
+      else setItems(texts.map((text, i) => ({ text, label: labels?.[i].label ?? 'self', why: labels?.[i].why ?? '', keep: (labels?.[i].label ?? 'self') === 'self' })))
+    } catch (e) { setError(e.message) }
+    setBusy(false)
+  }
+  const confirm = async () => {
+    setBusy(true); setError(null)
+    try { await save(items.filter(i => i.keep).map(i => i.text)) } catch (e) { setError(e.message) }
+    setBusy(false)
+  }
+  const readFiles = async (files) => {
+    const texts = await Promise.all([...files].filter(f => /\.(md|txt)$/i.test(f.name) || f.type.startsWith('text/')).map(f => f.text()))
+    setRaw(prev => [prev, ...texts].filter(t => t.trim() !== '').join('\n\n---\n\n'))
+  }
+  if (items !== null) {
+    const kept = items.filter(i => i.keep).length
+    const flagged = items.filter(i => i.label !== 'self').length
+    return h('div', { className: 'sc-import' },
+      h('p', { className: 'sc-sub' }, flagged > 0 ? `有 ${flagged} 段不像你本人写的，默认不导入` : '没能自动检查，请勾选要导入的段落'),
+      error && h('span', { className: 'sc-error' }, error),
+      h('div', { className: 'sc-list' }, items.map((item, i) => h('label', { key: i, className: 'sc-check' },
+        h('input', { type: 'checkbox', checked: item.keep, onChange: e => setItems(items.map((x, j) => (j === i ? { ...x, keep: e.target.checked } : x))) }),
+        h('span', { className: 'sc-check-body' },
+          h('span', { className: 'sc-text sc-clamp' }, item.text),
+          item.label !== 'self' && h('span', { className: 'sc-flag' }, LABEL[item.label]))))),
+      h('div', { className: 'sc-row' },
+        h('button', { type: 'button', className: 'sc-btn sc-btn-primary', disabled: busy || kept === 0, onClick: confirm }, `导入 ${kept} 段`),
+        h('button', { type: 'button', className: 'sc-btn', disabled: busy, onClick: () => setItems(null) }, '返回')))
+  }
+  return h('div', { className: 'sc-import' },
+    h('textarea', {
+      className: `sc-textarea ${hero ? 'sc-textarea-hero' : 'sc-textarea-sm'}${over ? ' sc-drop' : ''}`, 'aria-label': '粘贴你写过的文字', autoFocus: hero,
+      placeholder: '粘贴到这里，或把 .md / .txt 文件拖进来\n多篇之间用单独一行 --- 隔开',
+      value: raw, onChange: e => setRaw(e.target.value),
+      onDragOver: (e) => { e.preventDefault(); setOver(true) }, onDragLeave: () => setOver(false),
+      onDrop: (e) => { e.preventDefault(); setOver(false); if (e.dataTransfer?.files?.length) void readFiles(e.dataTransfer.files) },
+    }),
+    error && h('span', { className: 'sc-error' }, error),
+    h('div', { className: 'sc-row' },
+      h('button', { type: 'button', className: `sc-btn sc-btn-primary${hero ? ' sc-btn-lg' : ''}`, disabled: busy || raw.trim() === '', onClick: submit }, busy ? '正在导入…' : '导入'),
+      h('button', { type: 'button', className: `sc-btn${hero ? ' sc-btn-lg' : ''}`, disabled: busy, onClick: () => fileRef.current?.click() }, '选择文件'),
+      onCancel && h('button', { type: 'button', className: 'sc-link', disabled: busy, onClick: onCancel }, '取消'),
+      h('input', { ref: fileRef, type: 'file', accept: '.md,.txt,text/plain,text/markdown', multiple: true, hidden: true, onChange: (e) => { void readFiles(e.target.files); e.target.value = '' } })))
+}
+
+/** 悬停预览：盖在列表上，不占位置，移开就收起。停留一小会儿才出现，免得划过列表时一路闪。 */
+function usePeek() {
+  const [peek, setPeek] = useState(null) // { text, foot, style }
+  const timer = useRef(null)
+  useEffect(() => () => clearTimeout(timer.current), [])
+  const hide = () => { clearTimeout(timer.current); setPeek(null) }
+  const show = (el, text, foot) => {
+    clearTimeout(timer.current)
+    timer.current = setTimeout(() => {
+      const r = el.getBoundingClientRect()
+      const below = window.innerHeight - r.bottom
+      const style = { left: r.left + 28, width: r.width - 28 }
+      // 下方放不下就放到上方。
+      if (below >= 220 || below >= r.top) Object.assign(style, { top: r.bottom - 4, maxHeight: Math.min(320, Math.max(120, below - 16)) })
+      else Object.assign(style, { bottom: window.innerHeight - r.top - 4, maxHeight: Math.min(320, Math.max(120, r.top - 16)) })
+      setPeek({ text, foot, style })
+    }, 180)
+  }
+  const node = peek && createPortal(h('div', { className: 'sc-peek', style: peek.style, role: 'tooltip' },
+    h('div', { className: 'sc-peek-text' }, peek.text.replace(/\n\s*\n+/g, '\n')),
+    peek.foot && h('div', { className: 'sc-peek-foot' }, peek.foot)), document.body)
+  /** 展开到一行上的事件处理。 */
+  const on = (text, foot) => ({
+    onMouseEnter: e => show(e.currentTarget, text, foot), onMouseLeave: hide,
+    onFocus: e => show(e.currentTarget, text, foot), onBlur: hide,
+  })
+  return { node, hide, on }
+}
+
+/** 自动查找：本机找候选 → 用户勾来源 → 模型挑 → 用户定。每一步都在同一处，不跳走。 */
+function AutoFind({ cardId, onDone, onCancel, onManual }) {
+  const [step, setStep] = useState('loading') // loading | failed | sources | judging | results
+  const [sources, setSources] = useState([])
+  const [chosen, setChosen] = useState({})
+  const [folder, setFolder] = useState(null) // null 表示没展开输入框
+  const [scan, setScan] = useState(null) // { scanId, items: [{ id, title, source, snippet, recommend, why, keep }] }
+  const [progress, setProgress] = useState({ done: 0, total: 0 })
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  const cancelled = useRef(false)
+  const peek = usePeek()
+  useEffect(() => {
+    api('scan/sources').then((d) => {
+      setSources(d.sources)
+      setChosen(Object.fromEntries(d.sources.map(x => [x.id, true])))
+      setStep('sources')
+    }).catch((e) => { setError(e.message); setStep('failed') })
+    return () => { cancelled.current = true }
+  }, [])
+  const BATCH = 15
+  const start = async () => {
+    setError(null); setBusy(true)
+    try {
+      const data = await api('scan/start', { cardId, sourceIds: sources.filter(x => chosen[x.id]).map(x => x.id), folder: folder ?? '' })
+      if (data.candidates.length === 0) { setError('这些地方没有找到合适的文字'); setBusy(false); return }
+      const items = data.candidates.map(c => ({ ...c, recommend: false, why: '', keep: false }))
+      setProgress({ done: 0, total: items.length }); setStep('judging')
+      let failed = 0, done = 0
+      // 各批同时发，谁先回来谁先算进度。
+      const batches = []
+      for (let i = 0; i < items.length; i += BATCH) batches.push(items.slice(i, i + BATCH).map(c => c.id))
+      await Promise.all(batches.map(async (ids) => {
+        try {
+          const { results } = await api('scan/judge', { scanId: data.scanId, ids })
+          for (const r of results) { const it = items.find(c => c.id === r.id); if (it) { it.recommend = r.recommend; it.why = r.why; it.keep = r.recommend } }
+        } catch { failed += ids.length }
+        done += ids.length
+        if (!cancelled.current) setProgress({ done, total: items.length })
+      }))
+      if (cancelled.current) return
+      if (failed === items.length) setError('没能自动挑选，请自己勾选')
+      // 推荐的排前面，各自保持从新到旧。
+      setScan({ scanId: data.scanId, items: [...items.filter(c => c.recommend), ...items.filter(c => !c.recommend)] })
+      setStep('results')
+    } catch (e) { setError(e.message) }
+    setBusy(false)
+  }
+  const commit = async () => {
+    setBusy(true); setError(null)
+    try { const { added } = await api('scan/import', { scanId: scan.scanId, cardId, ids: scan.items.filter(c => c.keep).map(c => c.id) }); onDone(added) } catch (e) { setError(e.message); setBusy(false) }
+  }
+  const setKeep = fn => setScan({ ...scan, items: scan.items.map(c => ({ ...c, keep: fn(c) })) })
+
+  if (step === 'loading') return h('p', { className: 'sc-sub' }, '正在查找…')
+  if (step === 'judging') {
+    return h('div', { className: 'sc-import' },
+      h('p', { className: 'sc-progress' }, `正在挑选 ${progress.done} / ${progress.total}`),
+      h('div', { className: 'sc-bar' }, h('span', { style: { width: `${progress.total ? Math.round(progress.done / progress.total * 100) : 0}%` } })),
+      h('div', { className: 'sc-row' }, h('button', { type: 'button', className: 'sc-btn', onClick: onCancel }, '取消')))
+  }
+  if (step === 'results') {
+    const kept = scan.items.filter(c => c.keep).length
+    const good = scan.items.filter(c => c.recommend).length
+    return h('div', { className: 'sc-import' },
+      h('div', { className: 'sc-row sc-row-between' },
+        h('p', { className: 'sc-sub' }, good > 0 ? `${scan.items.length} 篇里有 ${good} 篇像你写的，已选中` : error ? '' : `找到 ${scan.items.length} 篇，请自己勾选`),
+        h('div', { className: 'sc-row' },
+          h('button', { type: 'button', className: 'sc-link', onClick: () => setKeep(() => true) }, '全选'),
+          h('button', { type: 'button', className: 'sc-link', onClick: () => setKeep(() => false) }, '全不选'))),
+      error && h('span', { className: 'sc-error' }, error),
+      h('div', { className: 'sc-list sc-scroll', onScroll: peek.hide }, scan.items.map(item => h('label', {
+        key: item.id, className: 'sc-check',
+        ...peek.on(item.preview ?? item.snippet, [
+          item.chars > (item.preview ?? '').length ? `共 ${item.chars} 字，这里显示开头` : `共 ${item.chars} 字`,
+          h('span', { key: 'p' }, item.path.split(/[\\/]/).slice(-2).join(' / '))]),
+      },
+        h('input', { type: 'checkbox', checked: item.keep, onChange: e => setKeep(c => (c.id === item.id ? e.target.checked : c.keep)) }),
+        h('span', { className: 'sc-check-body' },
+          h('span', { className: 'sc-cand-title' }, item.title, h('span', { className: 'sc-count' }, item.source), !item.recommend && item.why && h('span', { className: 'sc-count' }, item.why)),
+          h('span', { className: 'sc-text sc-clamp sc-clamp-3' }, item.snippet.replace(/\s+/g, ' ')))))),
+      peek.node,
+      h('div', { className: 'sc-row' },
+        h('button', { type: 'button', className: 'sc-btn sc-btn-primary', disabled: busy || kept === 0, onClick: commit }, `导入 ${kept} 篇`),
+        h('button', { type: 'button', className: 'sc-btn', disabled: busy, onClick: onCancel }, '取消')))
+  }
+  // 来源都没读到（比如插件刚更新还没重启）：只说原因，不假装是“没找到”。
+  if (step === 'failed') {
+    return h('div', { className: 'sc-import' },
+      h('span', { className: 'sc-error' }, error),
+      h('div', { className: 'sc-row' }, h('button', { type: 'button', className: 'sc-btn', onClick: onCancel }, '返回')))
+  }
+  // sources
+  const any = sources.some(x => chosen[x.id]) || (folder ?? '').trim() !== ''
+  return h('div', { className: 'sc-import' },
+    sources.length === 0
+      ? h('p', { className: 'sc-sub' }, '没有在常见位置找到文字。可以指定一个文件夹，或手动导入')
+      : h('div', { className: 'sc-list' }, sources.map(x => h('label', { key: x.id, className: 'sc-check', title: x.places.join('\n') },
+        h('input', { type: 'checkbox', checked: chosen[x.id] === true, onChange: e => setChosen({ ...chosen, [x.id]: e.target.checked }) }),
+        h('span', { className: 'sc-cand-title' }, x.name, h('span', { className: 'sc-count' }, `${x.count} 篇`))))),
+    folder === null
+      ? h('button', { type: 'button', className: 'sc-link', onClick: () => setFolder('') }, '其他文件夹')
+      : h('input', { className: 'sc-input', autoFocus: true, placeholder: '文件夹的完整路径', value: folder, onChange: e => setFolder(e.target.value) }),
+    error && h('span', { className: 'sc-error' }, error),
+    h('p', { className: 'sc-sub' }, '只在本机读取。挑选时会把每篇的开头发给你当前的模型'),
+    h('div', { className: 'sc-row' },
+      h('button', { type: 'button', className: 'sc-btn sc-btn-primary', disabled: busy || !any, onClick: start }, busy ? '正在查找…' : '开始'),
+      h('button', { type: 'button', className: 'sc-btn', disabled: busy, onClick: sources.length === 0 ? onManual : onCancel }, sources.length === 0 ? '手动导入' : '取消')))
+}
+
+function CardSettings({ card, canDelete, run, onClose, onDeleted }) {
+  const [name, setName] = useState(card.name)
+  const [whenToUse, setWhen] = useState(card.whenToUse ?? '')
+  const [notFor, setNotFor] = useState(card.notFor ?? '')
+  const [confirming, setConfirming] = useState(false)
+  const field = (label, value, set, placeholder) => h('label', { className: 'sc-field' }, h('span', null, label),
+    h('input', { className: 'sc-input', value, placeholder, onChange: e => set(e.target.value) }))
+  return h('div', { className: 'sc-panel' },
+    field('名称', name, setName, '英文职场邮件'),
+    field('什么时候用', whenToUse, setWhen, '给同事和客户写英文邮件'),
+    field('什么时候不用', notFor, setNotFor, '中文帖子、代码'),
+    h('div', { className: 'sc-row sc-row-between' },
+      h('div', { className: 'sc-row' },
+        h('button', { type: 'button', className: 'sc-btn sc-btn-primary', disabled: name.trim() === '', onClick: run(async () => { await api('card/update', { cardId: card.id, name, whenToUse, notFor }); onClose() }) }, '保存'),
+        h('button', { type: 'button', className: 'sc-btn', onClick: onClose }, '取消'),
+        !card.isDefault && h('button', { type: 'button', className: 'sc-link', onClick: run(() => api('card/default', { cardId: card.id })) }, '设为默认')),
+      canDelete && (confirming
+        ? h('div', { className: 'sc-row' },
+          h('button', { type: 'button', className: 'sc-btn sc-btn-danger', onClick: run(async () => { await api('card/delete', { cardId: card.id }); onDeleted() }) }, '确认删除'),
+          h('button', { type: 'button', className: 'sc-btn', onClick: () => setConfirming(false) }, '不删'))
+        : h('button', { type: 'button', className: 'sc-link sc-link-danger', onClick: () => setConfirming(true) }, '删除这张卡'))))
+}
+
+/** 一条生效的写法。点「编辑」直接在原地改文字，回车保存，Esc 取消。 */
+function RuleRow({ rule, cardId, run }) {
+  const [draft, setDraft] = useState(null) // null 表示没在编辑
+  const save = run(async () => { await api('rule/update', { cardId, ruleId: rule.id, rule: draft }); setDraft(null) })
+  return h('div', { className: 'sc-rule' },
+    draft === null
+      ? h('div', { className: 'sc-rule-head' }, h('div', { className: 'sc-rule-title' }, rule.rule),
+        h('div', { className: 'sc-row sc-quiet', title: rule.created_at ? `来自 ${day(rule.created_at)}的一次改稿` : undefined },
+          h('button', { type: 'button', className: 'sc-link', onClick: () => setDraft(rule.rule) }, '编辑'),
+          h('button', { type: 'button', className: 'sc-link', onClick: run(() => api('rule/status', { cardId, ruleId: rule.id, status: 'deleted' })) }, '删除')))
+      : h('form', { className: 'sc-row', onSubmit: (e) => { e.preventDefault(); if (draft.trim() !== '') void save() } },
+        h('input', { className: 'sc-input sc-grow', 'aria-label': '写法', autoFocus: true, value: draft, onChange: e => setDraft(e.target.value), onKeyDown: (e) => { if (e.key === 'Escape') setDraft(null) } }),
+        h('button', { type: 'submit', className: 'sc-btn sc-btn-primary', disabled: draft.trim() === '' }, '保存'),
+        h('button', { type: 'button', className: 'sc-btn', onClick: () => setDraft(null) }, '取消')),
+    (rule.before || rule.after) && h('p', { className: 'sc-pair' }, h('s', null, rule.before), h('span', { 'aria-hidden': true }, '→'), h('span', null, rule.after)))
+}
+
+function CardsPage({ useCards, refresh }) {
+  const state = useCards(s => s)
+  const [current, setCurrent] = useState(null)
+  const [mode, setMode] = useState(null) // null | 'create' | 'edit' | 'import' | 'find'
+  const [showOff, setShowOff] = useState(false)
+  const [showSamples, setShowSamples] = useState(false)
+  const [newName, setNewName] = useState('')
+  const [error, setError] = useState(null)
+  const [copied, setCopied] = useState(false)
+  const peek = usePeek()
+  useEffect(() => { refresh() }, [])
+  const cards = state.cards
+  const card = cards.find(c => c.id === current) ?? cards.find(c => c.isDefault) ?? cards[0]
+  const detail = card ? state.detail[card.id] : undefined
+  const run = fn => async () => { setError(null); try { await fn(); await refresh() } catch (e) { setError(e.message) } }
+  if (!card || !detail) return h('div', { className: 'sc-page' }, h('div', { className: 'sc-page-inner' }, state.error && h('div', { className: 'sc-error' }, state.error)))
+
+  const active = detail.rules.filter(r => r.status === 'active')
+  const off = detail.rules.filter(r => r.status !== 'active')
+  const multi = cards.length > 1
+  const blank = detail.rules.length === 0 && detail.samples.length === 0 && detail.pending.length === 0
+  const folder = state.root ? `${state.root}/cards/${card.id}` : ''
+  const create = run(async () => { const { id } = await api('card/create', { name: newName }); setNewName(''); setCurrent(id); setMode('edit') })
+  const imported = async () => { setMode(null); await refresh() }
+
+  const flowing = mode === 'find' || mode === 'import'
+  const empty = blank && !multi
+  // 版式照 DSH 自带页面：标题在左上，主操作在右上，空状态在内容区居中。
+  return h('div', { className: 'sc-page' }, h('div', { className: 'sc-page-inner' },
+    h('header', { className: 'sc-head' },
+      h('div', null,
+        h('h1', null, '语言风格卡'),
+        h('p', { className: 'sc-sub' }, '从你亲手写过的文字和每次改稿里学你的写法')),
+      !flowing && h('div', { className: 'sc-row' },
+        h('button', { type: 'button', className: 'sc-btn sc-btn-lg', onClick: () => setMode('import') }, '手动导入'),
+        h('button', { type: 'button', className: 'sc-btn sc-btn-primary sc-btn-lg', onClick: () => setMode('find') }, '自动查找'))),
+    (state.error || error) && h('div', { className: 'sc-error' }, state.error || error),
+
+    flowing && h('div', { className: 'sc-flow' },
+      mode === 'find'
+        ? h(AutoFind, { key: card.id, cardId: card.id, onDone: imported, onCancel: () => setMode(null), onManual: () => setMode('import') })
+        : h(ImportBox, { key: card.id, cardId: card.id, onDone: imported, hero: empty, onCancel: () => setMode(null) })),
+
+    // 第一次打开：只有一句话和两个按钮。
+    empty && mode === null && h('div', { className: 'sc-blank' },
+      h('p', { className: 'sc-blank-title' }, '还没有学到你的写法'),
+      h('div', { className: 'sc-row' },
+        h('button', { type: 'button', className: 'sc-btn sc-btn-primary sc-btn-lg', onClick: () => setMode('find') }, '自动查找'),
+        h('button', { type: 'button', className: 'sc-btn sc-btn-lg', onClick: () => setMode('import') }, '手动导入')),
+      h('p', { className: 'sc-sub' }, '也可以跳过。让它替你写点东西，再点回复下方的「改稿并记住」')),
+
+    !empty && h(React.Fragment, null,
+    multi && h('div', { className: 'sc-tabs', role: 'tablist' },
+      cards.map(c => h('button', { key: c.id, type: 'button', role: 'tab', 'aria-selected': c.id === card.id, className: `sc-tab${c.id === card.id ? ' sc-tab-on' : ''}`, onClick: () => { setCurrent(c.id); setMode(null) } },
+        c.name, c.pending > 0 && h('span', { className: 'sc-badge' }, c.pending)))),
+    multi && mode !== 'edit' && card.whenToUse && h('p', { className: 'sc-sub' }, `用于${card.whenToUse}`),
+    mode === 'edit' && h(CardSettings, { key: card.id, card, canDelete: multi, run, onClose: () => setMode(null), onDeleted: () => { setMode(null); setCurrent(null) } }),
+    mode === 'create' && h('form', { className: 'sc-panel sc-row', onSubmit: (e) => { e.preventDefault(); if (newName.trim() !== '') void create() } },
+      h('input', { className: 'sc-input sc-grow', autoFocus: true, placeholder: '新卡的名称，比如 英文职场邮件', value: newName, onChange: e => setNewName(e.target.value) }),
+      h('button', { type: 'submit', className: 'sc-btn sc-btn-primary', disabled: newName.trim() === '' }, '创建'),
+      h('button', { type: 'button', className: 'sc-btn', onClick: () => { setMode(null); setNewName('') } }, '取消')),
+
+    detail.pending.length > 0 && h('section', { className: 'sc-section sc-section-hl' },
+      h('h2', null, '等你确认', h('span', { className: 'sc-count' }, detail.pending.length)),
+      h('div', { className: 'sc-list' }, detail.pending.map(item => h(RuleCandidate, { key: item.id, item, cardId: card.id, onDone: () => refresh() })))),
+
+    h('section', { className: 'sc-section' },
+      h('h2', null, '写法', active.length > 0 && h('span', { className: 'sc-count' }, active.length)),
+      active.length === 0
+        ? h('p', { className: 'sc-empty' }, '让它替你写点东西，再点回复下方的「改稿并记住」，这里就会有第一条')
+        : h('div', { className: 'sc-list' }, active.map(r => h(RuleRow, { key: r.id, rule: r, cardId: card.id, run }))),
+      off.length > 0 && h('button', { type: 'button', className: 'sc-link', 'aria-expanded': showOff, onClick: () => setShowOff(!showOff) }, showOff ? '收起' : `已停用 ${off.length} 条`),
+      showOff && off.length > 0 && h('div', { className: 'sc-list' }, off.map(r => h('div', { key: r.id, className: 'sc-rule sc-rule-off' },
+        h('div', { className: 'sc-rule-head' }, h('div', { className: 'sc-rule-title' }, r.rule),
+          h('button', { type: 'button', className: 'sc-link', onClick: run(() => api('rule/status', { cardId: card.id, ruleId: r.id, status: 'active' })) }, '恢复')),
+        h('p', { className: 'sc-source' }, r.status === 'superseded'
+          ? `被这条替代：${detail.rules.find(x => x.id === r.superseded_by)?.rule ?? r.superseded_by}`
+          : '你删除了这条'))))),
+
+    h('section', { className: 'sc-section' },
+      h('h2', null, '真稿', detail.samples.length > 0 && h('span', { className: 'sc-count' }, detail.samples.length)),
+      detail.samples.length === 0 && h('p', { className: 'sc-empty' }, '有几篇你亲手写过的文字，它会学得更快'),
+      detail.samples.length > 0 && h('button', { type: 'button', className: 'sc-link', 'aria-expanded': showSamples, onClick: () => setShowSamples(!showSamples) }, showSamples ? '收起' : '查看'),
+      showSamples && h('div', { className: 'sc-list' }, detail.samples.map(s => h('div', { key: s.id, className: 'sc-sample', ...peek.on(s.text.slice(0, 1200), `共 ${s.text.length} 字`) },
+        h('span', { className: 'sc-text sc-clamp' }, s.text.replace(/\s+/g, ' ')),
+        h('button', { type: 'button', className: 'sc-link sc-quiet', onClick: run(() => api('sample/remove', { cardId: card.id, sampleId: s.id })) }, '移除'))))),
+
+    peek.node,
+    h('footer', { className: 'sc-foot' },
+      mode === null && h('button', { type: 'button', className: 'sc-link', onClick: () => setMode('create') }, '新建一张卡'),
+      mode === null && h('button', { type: 'button', className: 'sc-link', onClick: () => setMode('edit') }, multi ? '编辑这张卡' : '改名'),
+      folder && h('button', { type: 'button', className: 'sc-link', title: folder, onClick: async () => { if (await copyText(folder)) { setCopied(true); setTimeout(() => setCopied(false), 1500) } } }, copied ? '已复制路径' : '数据在本机，复制路径')))))
+}
+
+// ---------- 注册 ----------
+
+export function apply(ctx) {
+  // 界面侧任何一处抛错都会让整个页面启动失败，所以每个注册单独包起来。
+  const safely = (label, fn) => { try { fn() } catch (error) { console.error(`[style-card] ${label} 注册失败`, error) } }
+
+  safely('样式', () => ctx.effect(() => {
+    const style = document.createElement('style')
+    style.dataset.styleCard = ''
+    style.textContent = css
+    document.head.appendChild(style)
+    return () => style.remove()
+  }))
+
+  const cards = createStore({ cards: [], detail: {}, root: '', error: null })
+  const refresh = async () => {
+    try { const data = await api('state'); cards.set({ cards: data.cards, detail: data.detail, root: data.root ?? '', error: null }) } catch (e) { cards.set({ error: e.message }) }
+  }
+
+  const editors = new Map()
+  const editorFor = (sessionId) => {
+    let store = editors.get(sessionId)
+    if (store === undefined) { store = createStore({ editing: null, result: null }); editors.set(sessionId, store) }
+    return store
+  }
+  const overlayInject = (sessionId) => {
+    const store = editorFor(sessionId)
+    return {
+      hooks: { editor: store, cards },
+      close: () => store.set({ editing: null }),
+      setDraft: text => store.set(s => ({ editing: s.editing && { ...s.editing, text } })),
+      dismissResult: () => store.set({ result: null }),
+      resolveOne: id => store.set((s) => {
+        const left = s.result?.candidates?.filter(c => c.id !== id) ?? []
+        return { result: left.length > 0 ? { ...s.result, candidates: left } : null }
+      }),
+      acceptAll: async () => {
+        const r = store.getSnapshot().result
+        if (!r?.candidates?.length) return
+        try {
+          for (const item of r.candidates) await api('pending/resolve', { cardId: r.cardId, pendingId: item.id, action: 'accept' })
+          store.set({ result: null })
+        } catch (e) { store.set({ result: { ...r, status: 'error', error: e.message, candidates: [] } }) }
+        void refresh()
+      },
+      retryCopy: async () => {
+        const editing = store.getSnapshot().editing
+        if (editing !== null && await copyText(editing.text)) store.set({ editing: null })
+      },
+      commit: async () => {
+        const editing = store.getSnapshot().editing
+        if (editing === null) return
+        // 先复制、先收起，再在后台提炼：用户点完通常马上切去别处粘贴。
+        if (editing.copyFailed) return
+        const copied = await copyText(editing.text)
+        store.set({ editing: copied ? null : { ...editing, copyFailed: true }, result: { status: 'working', copied, candidates: [] } })
+        try {
+          const data = await api('learn', { sessionId, messageId: editing.messageId, draft: editing.draft, final: editing.text })
+          const unchanged = editing.text.trim() === editing.draft.trim()
+          // 没改字又没复制成功：没有任何可报告的事，编辑框里已经有错误提示。
+          store.set({ result: unchanged && !copied ? null : { status: 'done', copied, cardId: data.cardId, candidates: data.candidates, unchanged } })
+          void refresh()
+        } catch (e) {
+          store.set({ result: { status: 'error', copied, error: e.message, candidates: [] } })
+        }
+      },
+    }
+  }
+
+  const entryInject = sessionId => ({
+    openEditor: ({ messageId, draft }) => {
+      editorFor(sessionId).set({ editing: { messageId, draft, text: draft } })
+      api('event', { type: 'edit_open', sessionId }).catch(() => {})
+    },
+  })
+  safely('改稿图标按钮', () => ctx.slots.inject('conversation.chat.assistant-actions', () => ctx.slots.register({
+    name: 'conversation.chat.assistant-actions', id: 'style-card-edit', order: 20, inject: entryInject,
+  }, EditAction)))
+  safely('改稿文字按钮', () => ctx.slots.inject('conversation.chat.turnTail', () => ctx.slots.register({
+    name: 'conversation.chat.turnTail', id: 'style-card-edit', order: 20, inject: entryInject,
+  }, TailEdit)))
+
+  safely('编辑框', () => ctx.slots.inject('conversation.input.overlay', () => ctx.slots.register({
+    name: 'conversation.input.overlay', id: 'style-card-editor', order: 30, inject: overlayInject,
+  }, Overlay)))
+
+  safely('切卡入口', () => ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
+    name: 'conversation.input.left', id: 'style-card-chip', order: 60,
+    inject: () => ({ hooks: { cards }, refresh }),
+  }, CardChip)))
+
+  safely('风格卡页面', () => ctx.slots.inject('main', () => ctx.slots.register({
+    name: 'main', key: PAGE_ID, inject: () => ({ hooks: { cards }, refresh }),
+  }, CardsPage)))
+  safely('侧栏入口', () => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+    name: 'sidebar.panellist', id: PAGE_ID, order: 55, label: tr('语言风格卡'),
+  }, CardIcon)))
+}

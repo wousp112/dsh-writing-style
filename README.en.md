@@ -1,0 +1,114 @@
+# Style Card · dsh-writing-style
+
+[中文](README.md)
+
+Teach DeepSeek Harness (DSH) to write like you. It learns from text you wrote yourself, and learns one more thing each time you edit an AI draft. Everything is stored as plain files on your machine.
+
+![Demo: draft, edit, confirm](docs/images/demo.gif)
+
+## How to use it
+
+Nothing to set up. Ask DSH to write something for you, click "Edit & remember" under the reply, and edit the draft into what you would send. It starts learning from that first edit.
+
+To make it learn faster, open "Style Card" in the sidebar and click "Find automatically".
+
+![First open](docs/images/en-first-open.png)
+
+### Find automatically
+
+It looks for things you wrote on this machine, picks the ones that read like you, and imports only what you confirm.
+
+- Finding files costs nothing: the plugin itself looks in Documents, Desktop, your Obsidian vaults and Apple Notes, reading `.md`, `.txt` and Word files. Code repositories, templates and readme files are skipped.
+- Picking is one model call: the opening of each piece goes to the model you already use, at its lowest reasoning effort.
+- You decide: pieces that read like you are pre-selected, the rest are listed after them with a reason. Hover a row to read more of it.
+
+![Picked results](docs/images/en-find-results.png)
+
+If nothing suitable is found, point it at a folder or click "Import manually" and paste.
+
+## What it does
+
+**1. Build a card from your own writing.** Find it automatically, or paste posts, emails and messages you wrote. Text that does not look like yours (forwards, quotes, AI-written text) is not imported by default.
+
+**2. The model reads the card when it writes for you.** Ask "draft a post for me" in any session and the model loads your card first. It does not load it for coding or research. No new session, no folder switch.
+
+**3. Editing is teaching.** Under a reply, click "Edit & remember". Edit the draft into what you would actually send, then click "Copy & remember":
+
+- The final text goes to your clipboard at once.
+- In the background, the draft and the final are compared and 1–2 writing rules are extracted, each with the before and after sentence.
+- A rule takes effect only after you click "Add to card".
+
+![Confirmation card after an edit](docs/images/en-candidates.png)
+
+## Every rule is visible and reversible
+
+The "Style Card" page in the sidebar lists every rule with its before/after sentences. You can edit, delete and restore rules.
+
+When a new rule contradicts an old one, the newer one wins. The old rule is marked inactive, records what replaced it, and can be restored. Other rules are never rewritten, compressed or capped.
+
+![Card page](docs/images/en-cards.png)
+
+You can keep several cards (for example "Chinese posts" and "English work email"). The model picks one by each card's "when to use" line, or you pin one next to the input box. With a single card, nothing is added to the input box.
+
+## Where the data lives
+
+```
+$DSH_HOME/style-cards/          # ~/.dsh/style-cards/ by default
+├── index.json                  # card directory
+├── selections.json             # card pinned per session
+├── trash/                      # deleted cards are moved here, not erased
+└── cards/<card id>/
+    ├── card.md                 # human-readable view
+    ├── rules.jsonl             # rules (source of truth)
+    ├── samples.jsonl           # your own writing
+    ├── edits.jsonl             # draft/final pairs
+    ├── pending.jsonl           # rules waiting for your confirmation
+    └── events.jsonl            # local usage log
+```
+
+- The plugin uploads nothing and has no server.
+- It uses the model you already selected in DSH. No extra API key, no embedding model, no vector store.
+- When the model writes for you, the card's rules and samples are sent to that model as context, the same path as text you paste into a chat.
+
+## Install
+
+Requires DeepSeek Harness `0.2.2-rc.1` or a later 0.2.x.
+
+```bash
+dsh plugin --profile web add dsh-writing-style
+```
+
+Restart DSH afterwards.
+
+The full flow runs on DSH web `0.2.2-rc.1`. On `0.2.2-rc.5`, loading, automatic finding, import and page actions are verified. The full flow has not been tested on the desktop app yet. Restart DSH after updating the plugin.
+
+## Compared with ChatGPT "Writing Style"
+
+| | ChatGPT Writing Style | Style Card |
+|---|---|---|
+| What it learned | Not visible, not editable | Plain-text rules with before/after sentences; delete and restore |
+| Other people's text mixed in | No filtering step | Forwards, quotes and AI-written text are flagged before import |
+| Learning from your edits | No | Each edit proposes rules; you confirm |
+| Sources | Cloud office connectors | Paste or local files |
+
+## Current limits
+
+- The UI follows the browser language: Chinese or English. The prompts used to extract rules are written in Chinese.
+- Automatic finding covers local Documents, Desktop, Obsidian, Apple Notes and a folder you name. Notion, mail and cloud sources are not built.
+- Automatic finding has only been tested on macOS. Apple Notes is macOS only.
+- The labelled "Edit & remember" button appears only under replies where the model loaded a card. Other replies offer a pencil icon in the action row.
+- Measurements are in [docs/EVAL_LOG.md](docs/EVAL_LOG.md) (Chinese). Sample sizes are small and style quality has not been blind-rated.
+
+## Development
+
+```bash
+npm install --legacy-peer-deps   # skip host-provided @deepseek-ai/* packages
+npm run build                    # bundle the UI into lib/client.js
+npm test                         # unit tests for storage and prompts
+```
+
+Use a separate `DSH_HOME` for development, not your daily `~/.dsh`. Link install: `dsh plugin --profile web add <path to this repo>`. Note: removing a link install with `dsh plugin remove` makes pnpm delete this repo's `node_modules`; reinstall to recover.
+
+## License
+
+MIT

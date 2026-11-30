@@ -1,0 +1,67 @@
+{
+  "name": "dsh-writing-style",
+  "version": "0.5.0",
+  "description": "语言风格卡：让 DeepSeek Harness 从你亲手写过的文字和每一次改稿里学会你的写法。Style Card for DSH: learns your writing style from your own texts and edits, stored as local plain files.",
+  "type": "module",
+  "license": "MIT",
+  "author": "wousp112",
+  "main": "./src/host/index.js",
+  "exports": {
+    ".": "./src/host/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src/host",
+    "lib/client.js",
+    "cordis.patch.yml",
+    "CHANGELOG.md"
+  ],
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "dsh",
+    "writing-style"
+  ],
+  "engines": {
+    "dsh": ">=0.2.2-rc.1 <0.3.0-0"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-chat",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "watch": "node scripts/build.mjs --watch",
+    "test": "node --test \"test/*.test.js\"",
+    "prepack": "node scripts/build.mjs"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-home-paths": ">=0.2.2-rc.1 <0.3.0-0",
+    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.1 <0.3.0-0"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.10",
+    "react": "18.3.1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wousp112/dsh-writing-style.git"
+  },
+  "homepage": "https://github.com/wousp112/dsh-writing-style#readme",
+  "bugs": {
+    "url": "https://github.com/wousp112/dsh-writing-style/issues"
+  }
+}
