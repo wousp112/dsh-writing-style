@@ -149,7 +149,7 @@ export async function readCandidates(entries, sourceId, limit, { budgetMs = READ
     let text = ''
     try { text = decode(entry.path, await readFile(entry.path)) } catch { /* 读不了的跳过 */ }
     if (text.length < MIN_CHARS || text.length > MAX_CHARS) continue
-    rows.push({ source: sourceId, path: entry.path, title: basename(entry.path, extname(entry.path)), text, mtime: entry.mtime })
+    rows.push({ source: sourceId, where: entry.where, path: entry.path, title: basename(entry.path, extname(entry.path)), text, mtime: entry.mtime })
   }
   return rows
 }
@@ -165,6 +165,9 @@ function documentRoots(base = home()) {
   const roots = [base, join(base, 'OneDrive')].flatMap(b => names.map(n => join(b, n)))
   return existing(roots)
 }
+
+/** 系统文件夹在界面上的叫法。 */
+const placeName = dir => ({ Documents: '文档', Desktop: '桌面' })[basename(dir)] ?? basename(dir)
 
 /** Obsidian 在自己的配置文件里登记了所有库的位置。 */
 function obsidianVaults(base = home(), env = process.env) {
@@ -249,7 +252,7 @@ function listNotes(base) {
       if (text.length < MIN_CHARS || text.length > MAX_CHARS) continue
       // 时间是从 2001-01-01 起算的秒数。
       const mtime = (Number(r.modified ?? 0) + 978307200) * 1000
-      out.push({ source: 'notes', path: `备忘录 / ${r.folder || '备忘录'}`, title: String(r.title || text.split('\n')[0]).slice(0, 60), text, mtime })
+      out.push({ source: 'notes', where: r.folder ? `备忘录 · ${r.folder}` : '备忘录', path: `备忘录 / ${r.folder || '备忘录'}`, title: String(r.title || text.split('\n')[0]).slice(0, 60), text, mtime })
     }
     return out
   } catch { return [] } finally { try { db?.close() } catch { /* 已关 */ } }
@@ -263,10 +266,12 @@ function listNotes(base) {
 export function createSources({ base = home(), env = process.env } = {}) {
   const vaults = () => obsidianVaults(base, env)
   const inVault = file => vaults().some(v => file.startsWith(v + '/') || file.startsWith(v + '\\'))
-  const obsidianEntries = () => vaults().flatMap(p => walk(p, { skipRepos: false })) // 笔记库本身常是 git 仓库，不能按“代码仓库”跳过
+  // 界面上要写清每篇具体在哪：哪个笔记库、文档还是桌面。
+  const tag = (entries, where) => entries.map(e => ({ ...e, where }))
+  const obsidianEntries = () => vaults().flatMap(p => tag(walk(p, { skipRepos: false }), `Obsidian · ${basename(p)}`)) // 笔记库本身常是 git 仓库，不能按“代码仓库”跳过
   const documentPlaces = () => { const vs = vaults(); return documentRoots(base).filter(d => !vs.includes(d)) }
   // Obsidian 库如果放在文档里，归 Obsidian，不重复算。
-  const documentEntries = () => documentPlaces().flatMap(p => walk(p)).filter(e => !inVault(e.path))
+  const documentEntries = () => documentPlaces().flatMap(p => tag(walk(p), placeName(p))).filter(e => !inVault(e.path))
   return [
     {
       id: 'notes', name: '备忘录',
@@ -292,7 +297,7 @@ export function createSources({ base = home(), env = process.env } = {}) {
 /** 用户自己指定的文件夹。 */
 export async function listFolder(dir, limit = MAX_FILES_PER_SOURCE) {
   if (existing([dir]).length === 0) throw new Error('找不到这个文件夹')
-  return readCandidates(walk(dir, { skipRepos: false }), 'folder', limit)
+  return readCandidates(walk(dir, { skipRepos: false }).map(e => ({ ...e, where: basename(dir) })), 'folder', limit)
 }
 
 /** 给界面看的来源清单：只列这台机器上真的有内容的。只数文件，不读内容。 */

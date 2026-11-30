@@ -37,3 +37,9 @@ test('界面源码里的每一句中文文案都有英文', () => {
   const missing = [...new Set(literals)].filter(t => tr(t) === t)
   assert.deepEqual(missing, [])
 })
+
+test('打包好的界面文件里写着当前版本号（页面靠它判断后台是不是旧的）', () => {
+  const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  const built = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+  assert.ok(built.includes(JSON.stringify(version)), 'lib/client.js 需要重新打包')
+})

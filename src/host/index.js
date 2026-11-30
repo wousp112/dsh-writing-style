@@ -1,6 +1,7 @@
 // DSH 语言风格卡插件：Host 侧入口。
 // 做四件事：本地存储、style_card_load 工具、系统提示注入、给界面用的 /api/style-card/* 路由。
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { readFileSync } from 'node:fs'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { StyleCardStore } from './store.js'
 import { createSources, detectSources, listFolder } from './sources.js'
@@ -26,6 +27,9 @@ export function shareSlots(groups, limit) {
   }
   return out
 }
+
+/** 后台代码的版本。页面拿它和自己的版本比，不一致说明插件更新后还没重启。 */
+const VERSION = (() => { try { return JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version } catch { return '' } })()
 
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8' } })
 
@@ -138,7 +142,7 @@ export function apply(ctx) {
     async state() {
       const cards = store.listCards()
       return {
-        cards, root: store.root,
+        cards, root: store.root, version: VERSION,
         detail: Object.fromEntries(cards.map(c => [c.id, {
           rules: store.rules(c.id), samples: store.samples(c.id), pending: store.pending(c.id), editRatios: store.editRatios(c.id),
         }])),
@@ -265,7 +269,7 @@ export function apply(ctx) {
       const rows = shareSlots(fresh, SCAN_LIMIT).sort((a, b) => b.mtime - a.mtime)
       const scanId = `scan_${Date.now().toString(36)}`
       const names = Object.fromEntries(sources.map(s => [s.id, s.name]))
-      const candidates = rows.map((r, i) => ({ id: `c${i}`, title: r.title, source: names[r.source] ?? '文件夹', path: r.path, snippet: r.text.slice(0, SNIPPET_CHARS), text: r.text }))
+      const candidates = rows.map((r, i) => ({ id: `c${i}`, title: r.title, source: r.where ?? names[r.source] ?? '文件夹', path: r.path, snippet: r.text.slice(0, SNIPPET_CHARS), text: r.text }))
       scans.clear() // 同一时间只保留一次查找
       scans.set(scanId, candidates)
       // 还有没看过的：找到的总数比这次看的多。界面据此决定要不要给「换一批」。
@@ -284,6 +288,12 @@ export function apply(ctx) {
       const byN = new Map((Array.isArray(parsed) ? parsed : []).map(x => [Number(x?.n), x]))
       const score = (x) => { const n = Math.round(Number(x)); return n >= 1 && n <= 5 ? n : 3 }
       return { results: batch.map((c, i) => ({ id: c.id, recommend: byN.get(i + 1)?.recommend === true, score: score(byN.get(i + 1)?.score), why: String(byN.get(i + 1)?.why ?? '') })) }
+    },
+    /** 一篇候选的全文，给预览弹窗用。只在本机显示。 */
+    async 'scan/text'({ scanId, id }) {
+      const item = scans.get(scanId)?.find(c => c.id === id)
+      if (item === undefined) throw new Error('这次查找已过期，请重新查找')
+      return { text: item.text }
     },
     /** 把用户勾选的候选写进卡。 */
     async 'scan/import'({ scanId, ids, cardId }) {

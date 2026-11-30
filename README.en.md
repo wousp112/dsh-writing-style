@@ -20,7 +20,7 @@ One click and it goes looking. A few seconds later you get a short list that is 
 
 - Finding files costs nothing: the plugin itself looks in Documents, Desktop, your Obsidian vaults and Apple Notes, reading `.md`, `.txt` and Word files. Code repositories, templates, readme files, and cloud files not yet downloaded to this machine are skipped.
 - It narrows things down for you: it takes a spread of old and new pieces from every place (up to 120), and sends the opening of each to the model you already use, at its lowest reasoning effort.
-- You look at a dozen or so: up to 18 pieces that read most like you are pre-selected, drawn from every source. Hover a row to read more of it. The rest are folded into one line you can expand.
+- You look at a dozen or so: up to 18 pieces that read most like you are pre-selected, drawn from every source. Each piece says exactly where it came from (Desktop, Documents, which vault, which Notes folder). Hover a row for a preview; move into it and scroll to read the whole piece. The rest are folded into one line you can expand.
 - Not happy with the set? Click "Another batch".
 
 ![Picked results](docs/images/en-find-results.png)

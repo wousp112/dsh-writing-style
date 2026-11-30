@@ -10,6 +10,8 @@ export const name = 'style-card-client'
 export const inject = ['slots']
 
 const PAGE_ID = 'dsh-writing-style.cards'
+/** 页面自己的版本，打包时写进来。和后台报的版本不一致，说明插件更新后还没重启。 */
+const VERSION = typeof __STYLE_CARD_VERSION__ === 'string' ? __STYLE_CARD_VERSION__ : ''
 const h = localize(React.createElement)
 
 // ---------- 小工具 ----------
@@ -303,31 +305,44 @@ function ImportBox({ cardId, onDone, hero = false, onCancel }) {
       h('input', { ref: fileRef, type: 'file', accept: '.md,.txt,text/plain,text/markdown', multiple: true, hidden: true, onChange: (e) => { void readFiles(e.target.files); e.target.value = '' } })))
 }
 
-/** 悬停预览：盖在列表上，不占位置，移开就收起。停留一小会儿才出现，免得划过列表时一路闪。 */
+/**
+ * 悬停预览：盖在列表上，不占位置。鼠标在某一行停一小会儿才出现，免得划过列表时一路闪。
+ * 鼠标可以移进弹窗里往下滚着看全文；弹窗大小不变；移出弹窗就收起。
+ * load 是可选的：先显示手头已有的开头，同时去取全文。
+ */
 function usePeek() {
-  const [peek, setPeek] = useState(null) // { text, foot, style }
-  const timer = useRef(null)
-  useEffect(() => () => clearTimeout(timer.current), [])
-  const hide = () => { clearTimeout(timer.current); setPeek(null) }
-  const show = (el, text, foot) => {
-    clearTimeout(timer.current)
-    timer.current = setTimeout(() => {
+  const [peek, setPeek] = useState(null) // { key, text, foot, style }
+  const showTimer = useRef(null)
+  const hideTimer = useRef(null)
+  const seq = useRef(0)
+  useEffect(() => () => { clearTimeout(showTimer.current); clearTimeout(hideTimer.current) }, [])
+  const hide = () => { clearTimeout(showTimer.current); clearTimeout(hideTimer.current); setPeek(null) }
+  // 从行上移开时等一小会儿再收：留出把鼠标移进弹窗的时间。
+  const hideSoon = () => { clearTimeout(showTimer.current); clearTimeout(hideTimer.current); hideTimer.current = setTimeout(() => setPeek(null), 200) }
+  const show = (el, text, foot, load) => {
+    clearTimeout(showTimer.current); clearTimeout(hideTimer.current)
+    showTimer.current = setTimeout(() => {
       const r = el.getBoundingClientRect()
       const below = window.innerHeight - r.bottom
       const style = { left: r.left + 28, width: r.width - 28 }
-      // 下方放不下就放到上方。
+      // 下方放不下就放到上方。弹窗贴着这一行，鼠标移过去不会经过空隙。
       if (below >= 220 || below >= r.top) Object.assign(style, { top: r.bottom - 4, maxHeight: Math.min(320, Math.max(120, below - 16)) })
       else Object.assign(style, { bottom: window.innerHeight - r.top - 4, maxHeight: Math.min(320, Math.max(120, r.top - 16)) })
-      setPeek({ text, foot, style })
+      const key = ++seq.current
+      setPeek({ key, text, foot, style })
+      if (load) load().then((full) => { if (typeof full === 'string' && full !== '') setPeek(p => (p && p.key === key ? { ...p, text: full } : p)) }).catch(() => {})
     }, 180)
   }
-  const node = peek && createPortal(h('div', { className: 'sc-peek', style: peek.style, role: 'tooltip' },
-    h('div', { className: 'sc-peek-text' }, peek.text.replace(/\n\s*\n+/g, '\n')),
+  const node = peek && createPortal(h('div', {
+    className: 'sc-peek', style: peek.style, role: 'tooltip',
+    onMouseEnter: () => clearTimeout(hideTimer.current), onMouseLeave: hide,
+  },
+    h('div', { className: 'sc-peek-text', tabIndex: 0 }, peek.text.replace(/\n\s*\n+/g, '\n')),
     peek.foot && h('div', { className: 'sc-peek-foot' }, peek.foot)), document.body)
   /** 展开到一行上的事件处理。 */
-  const on = (text, foot) => ({
-    onMouseEnter: e => show(e.currentTarget, text, foot), onMouseLeave: hide,
-    onFocus: e => show(e.currentTarget, text, foot), onBlur: hide,
+  const on = (text, foot, load) => ({
+    onMouseEnter: e => show(e.currentTarget, text, foot, load), onMouseLeave: hideSoon,
+    onFocus: e => show(e.currentTarget, text, foot, load), onBlur: hideSoon,
   })
   return { node, hide, on }
 }
@@ -413,8 +428,9 @@ function AutoFind({ cardId, onDone, onCancel, onManual }) {
   const row = item => h('label', {
     key: item.id, className: 'sc-check',
     ...peek.on(item.preview ?? item.snippet, [
-      item.chars > (item.preview ?? '').length ? `共 ${item.chars} 字，这里显示开头` : `共 ${item.chars} 字`,
-      h('span', { key: 'p' }, item.path.split(/[\\/]/).slice(-2).join(' / '))]),
+      `共 ${item.chars} 字`,
+      h('span', { key: 'p' }, item.path.split(/[\\/]/).slice(-2).join(' / '))],
+    item.chars > (item.preview ?? '').length ? () => api('scan/text', { scanId: scan.scanId, id: item.id }).then(d => d.text) : undefined),
   },
     h('input', { type: 'checkbox', checked: item.keep, onChange: e => setKeep(c => (c.id === item.id ? e.target.checked : c.keep)) }),
     h('span', { className: 'sc-check-body' },
@@ -503,6 +519,12 @@ function CardsPage({ useCards, refresh }) {
   const create = run(async () => { const { id } = await api('card/create', { name: newName }); setNewName(''); setCurrent(id); setMode('edit') })
   const imported = async () => { setMode(null); await refresh() }
 
+  // 插件更新后还没重启：页面是新的，后台是旧的，按钮点下去会出错。只说这一件事。
+  if (state.loaded && VERSION !== '' && state.version !== VERSION) {
+    return h('div', { className: 'sc-page' }, h('div', { className: 'sc-page-inner' },
+      h('header', { className: 'sc-head' }, h('div', null, h('h1', null, '语言风格卡'))),
+      h('div', { className: 'sc-blank' }, h('p', { className: 'sc-blank-title' }, '插件刚更新，重启 DeepSeek Harness 后生效'))))
+  }
   const flowing = mode === 'find' || mode === 'import'
   const empty = blank && !multi
   // 版式照 DSH 自带页面：标题在左上，主操作在右上，空状态在内容区居中。
@@ -561,7 +583,7 @@ function CardsPage({ useCards, refresh }) {
       h('h2', null, '真稿', detail.samples.length > 0 && h('span', { className: 'sc-count' }, detail.samples.length)),
       detail.samples.length === 0 && h('p', { className: 'sc-empty' }, '有几篇你亲手写过的文字，它会学得更快'),
       detail.samples.length > 0 && h('button', { type: 'button', className: 'sc-link', 'aria-expanded': showSamples, onClick: () => setShowSamples(!showSamples) }, showSamples ? '收起' : '查看'),
-      showSamples && h('div', { className: 'sc-list' }, detail.samples.map(s => h('div', { key: s.id, className: 'sc-sample', ...peek.on(s.text.slice(0, 1200), `共 ${s.text.length} 字`) },
+      showSamples && h('div', { className: 'sc-list' }, detail.samples.map(s => h('div', { key: s.id, className: 'sc-sample', ...peek.on(s.text, `共 ${s.text.length} 字`) },
         h('span', { className: 'sc-text sc-clamp' }, s.text.replace(/\s+/g, ' ')),
         h('button', { type: 'button', className: 'sc-link sc-quiet', onClick: run(() => api('sample/remove', { cardId: card.id, sampleId: s.id })) }, '移除'))))),
 
@@ -586,9 +608,9 @@ export function apply(ctx) {
     return () => style.remove()
   }))
 
-  const cards = createStore({ cards: [], detail: {}, root: '', error: null })
+  const cards = createStore({ cards: [], detail: {}, root: '', error: null, loaded: false, version: '' })
   const refresh = async () => {
-    try { const data = await api('state'); cards.set({ cards: data.cards, detail: data.detail, root: data.root ?? '', error: null }) } catch (e) { cards.set({ error: e.message }) }
+    try { const data = await api('state'); cards.set({ cards: data.cards, detail: data.detail, root: data.root ?? '', error: null, loaded: true, version: data.version ?? '' }) } catch (e) { cards.set({ error: e.message }) }
   }
 
   const editors = new Map()

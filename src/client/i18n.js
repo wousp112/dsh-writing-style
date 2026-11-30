@@ -87,6 +87,8 @@ const EXACT = {
   '全不选': 'None',
   // Host 给的固定名字
   '备忘录': 'Apple Notes',
+  '文档': 'Documents',
+  '桌面': 'Desktop',
   '文档和桌面': 'Documents & Desktop',
   '文件夹': 'Folder',
   '我的语言风格': 'My writing style',
@@ -98,6 +100,7 @@ const PATTERNS = [
   [/^看了 (\d+) 篇，挑出 (\d+) 篇$/, (m) => `Looked at ${m[1]}, picked ${m[2]}`],
   [/^看了 (\d+) 篇，没有挑出像你写的$/, (m) => `Looked at ${m[1]}, none read like you`],
   [/^其余 (\d+) 篇$/, (m) => `${m[1]} more`],
+  [/^备忘录 · (.+)$/, (m) => `Apple Notes · ${m[1]}`],
   [/^正在挑选 (\d+) \/ (\d+)$/, (m) => `Picking ${m[1]} / ${m[2]}`],
   [/^(\d+) 篇$/, (m) => `${m[1]} found`],
   [/^导入 (\d+) [篇段]$/, (m) => `Import ${m[1]}`],
