@@ -121,6 +121,30 @@ export function apply(ctx) {
   }
   /** 一次辅助调用最长等多久。不跟着页面请求的信号走：桌面版里那个信号可能提前中断。 */
   const ASK_TIMEOUT_MS = 120_000
+  /**
+   * 重试时顺带记下网络请求为什么失败。模型服务只报「transport failed」，不给原因，
+   * 而桌面版没有日志可查，所以在重试的那一次里看一眼 fetch 抛了什么。只记不改。
+   */
+  const probe = { users: 0, original: undefined, calls: 0, errors: [] }
+  const describe = (e) => {
+    const c = e?.cause
+    return [e?.name, e?.message, c?.code ?? c?.name, c?.message].filter(x => typeof x === 'string' && x !== '').join(' ').slice(0, 200)
+  }
+  function watchFetch() {
+    if (probe.users++ === 0) {
+      probe.original = globalThis.fetch; probe.calls = 0; probe.errors = []
+      const original = probe.original
+      globalThis.fetch = function (input, init) {
+        probe.calls++
+        let host = ''
+        try { host = new URL(typeof input === 'string' ? input : input?.url ?? String(input)).host } catch { /* 不是网址就不记 */ }
+        const p = original.call(this, input, init)
+        p.catch((e) => { probe.errors.push(`${host} ${describe(e)}`) })
+        return p
+      }
+    }
+    return () => { if (--probe.users === 0) globalThis.fetch = probe.original }
+  }
   async function askModel(sessionId, system, text, _signal, { fast = false } = {}) {
     const llm = ctx.get('llm')
     if (llm === undefined) throw new Error('DSH 的模型服务不可用')
@@ -147,10 +171,12 @@ export function apply(ctx) {
     // 最低强度的调用不成功时，用默认配置再试一次；超时不重试，免得让人等两遍。
     try { return await run(true) } catch (first) {
       if (first?.name === 'TimeoutError' || first?.name === 'AbortError') throw new Error('模型太久没有回应')
+      const unwatch = watchFetch()
       try { return await run(false) } catch (second) {
         const a = String(first?.message ?? first), b = String(second?.message ?? second)
-        throw new Error(a === b ? b : `${b}（最低强度时：${a}）`)
-      }
+        const net = probe.calls === 0 ? '请求没有发出' : probe.errors.length > 0 ? `网络：${probe.errors[0]}` : ''
+        throw new Error(`${a === b ? b : `${b}（最低强度时：${a}）`}${net ? `；${net}` : ''}`)
+      } finally { unwatch() }
     }
   }
 
