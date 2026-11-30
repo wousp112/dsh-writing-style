@@ -4,11 +4,11 @@
 
 Teach DeepSeek Harness (DSH) to write like you. It learns from text you wrote yourself, and learns one more thing each time you edit an AI draft. Everything is stored as plain files on your machine.
 
-![Demo: draft, edit, confirm](docs/images/demo.gif)
+![Demo: the draft opens on the right; edit it, comment on it, confirm what was learned](docs/images/demo.gif)
 
 ## How to use it
 
-Nothing to set up. Ask DSH to write something for you, click "Edit & remember" under the reply, and edit the draft into what you would send. It starts learning from that first edit.
+Nothing to set up. Ask DSH to write something for you and the draft opens in a panel on the right. Edit it there into what you would send. It starts learning from that first edit.
 
 To make it learn faster, open "Style Card" in the sidebar and click "Find automatically".
 
@@ -33,13 +33,22 @@ If nothing suitable is found, click "Import manually" and paste.
 
 **2. The model reads the card when it writes for you.** Ask "draft a post for me" in any session and the model loads your card first. It does not load it for coding or research. No new session, no folder switch.
 
-**3. Editing is teaching.** Under a reply, click "Edit & remember". Edit the draft into what you would actually send, then click "Copy & remember":
+**3. Editing is teaching.** When it finishes writing, the draft opens in a panel beside the chat. The panel holds only the draft, without the preamble or the notes around it. You can mix two ways of editing:
 
-- The final text goes to your clipboard at once.
-- In the background, the draft and the final are compared and 1–2 writing rules are extracted, each with the before and after sentence.
-- A rule takes effect only after you click "Add to card".
+- Edit the text directly, as you would in a document.
+- Select a passage, click "Comment", say what should change, then click "Revise from comments". It changes only what you pointed at, and you can undo it.
 
-![Confirmation card after an edit](docs/images/en-candidates.png)
+![Editing in the side panel: change the text, or select and comment](docs/images/en-edit.png)
+
+When it reads right, click "Copy & remember":
+
+- The final text goes to your clipboard, so you can send it right away.
+- The panel lists what you changed (the sentence before and after) and the rule it drew from each change, two at most. Your comments are its first-hand evidence for why you changed something.
+- A rule takes effect only when you click "Add to card". If you do not, nothing is saved.
+
+![After copying: what changed and what was learned](docs/images/en-candidates.png)
+
+If you close the panel, every reply still has an "Edit" button underneath to open it again.
 
 ## Every rule is visible and reversible
 
@@ -97,7 +106,7 @@ The full flow runs on DSH web `0.2.2-rc.1`. On `0.2.2-rc.5`, loading, automatic 
 - The UI follows the browser language: Chinese or English. The prompts used to extract rules are written in Chinese.
 - Automatic finding covers local Documents, Desktop, Obsidian, Apple Notes and a folder you name. Notion, mail and cloud sources are not built.
 - Automatic finding has only been tested on macOS. Apple Notes is macOS only.
-- The labelled "Edit & remember" button appears only under replies where the model loaded a card. Other replies offer a pencil icon in the action row.
+- The labelled "Edit" button appears only under replies where the model loaded a card. Other replies offer a pencil icon in the action row.
 - Measurements are in [docs/EVAL_LOG.md](docs/EVAL_LOG.md) (Chinese). Sample sizes are small and style quality has not been blind-rated.
 
 ## Development

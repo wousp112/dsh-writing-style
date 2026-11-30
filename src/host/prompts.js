@@ -3,7 +3,8 @@
 /** 固定不变的触发指引。文本永不随卡变化，不破坏系统提示缓存。 */
 export const TRIGGER_GUIDE = `# 语言风格卡
 用户在本机保存了自己的语言风格卡。当你要替用户起草、改写或润色“以用户本人口吻发给别人看的文字”（帖子、回复、邮件、消息、文章段落）时，动笔之前必须先调用 style_card_load 工具，拿到完整规则和真实样本后再写。
-写代码、查资料、解释概念、调试、计算、翻译别人的文字时，不要调用它。`
+写代码、查资料、解释概念、调试、计算、翻译别人的文字时，不要调用它。
+每次交出这类文字（包括按用户意见改过的新一稿），都把成稿单独放进一个 \`\`\` 代码块，代码块里只放成稿本身；说明和要用户确认的事写在代码块外面。`
 
 /** 会变的卡目录。没有任何可用内容时返回空串（不注入）。 */
 export function cardDirectory(cards, selectedId) {
@@ -78,12 +79,13 @@ export function renderLoadResult(card, rules, samples, pickedSamples, pickedEdit
     parts.push(`<用户改过的稿 最近${pickedEdits.length}次>\n${pickedEdits.map((e, i) => `<改稿 ${i + 1}>\n<AI初稿>\n${e.draft}\n</AI初稿>\n<用户终稿>\n${e.final}\n</用户终稿>\n</改稿>`).join('\n')}\n</用户改过的稿>`)
   }
   if (active.length === 0 && pickedSamples.length === 0 && pickedEdits.length === 0) parts.push('这张卡还是空的，按你平常的方式写。')
-  parts.push('写作要求：照规则、样本和用户终稿的写法写；互相冲突时以规则为准。直接输出正文，不要开场白，不要结尾说明。')
+  parts.push('写作要求：照规则、样本和用户终稿的写法写；互相冲突时以规则为准。\n输出格式：把成稿单独放进一个 ``` 代码块，代码块里只放成稿本身，不加标题和说明。代码块前面不要开场白。确实有要用户确认的事，才在代码块后面写，越短越好。')
   return parts.join('\n\n')
 }
 
 export const EXTRACT_SYSTEM = '你是写作风格分析器。只输出 JSON，不要输出任何别的文字。'
-export function extractPrompt(rulesText, draft, final) {
+export function extractPrompt(rulesText, draft, final, comments = []) {
+  const notes = comments.filter(c => c?.note).map((c, i) => `${i + 1}. 针对「${c.quote}」：${c.note}`).join('\n')
   return `用户刚改完一份 AI 初稿。请从“初稿 → 终稿”的差异里学习用户的写法。
 
 分两步做：
@@ -106,7 +108,31 @@ ${draft}
 
 <终稿>
 ${final}
-</终稿>`
+</终稿>${notes === '' ? '' : `
+
+<用户的批注>
+这是用户改稿时自己写下的意见，是他为什么这样改的第一手说明。提炼规则时优先依据它；批注说的是写法的，即使终稿里没有对应的改动，也可以据此提炼规则，这时 before 填被批注的原句，after 留空。
+${notes}
+</用户的批注>`}`
+}
+
+export const REVISE_SYSTEM = '你是改稿助手。只输出改好的全文，不要输出任何别的文字，不要加代码块标记。'
+/** 按用户的批注改稿：只动批注指到的地方，其余一字不改。 */
+export function revisePrompt(text, comments, cardText = '') {
+  return `下面是一份稿子和用户对它的批注。请按批注修改，输出改好的全文。
+
+要求：
+- 只改批注指到的地方，以及为了通顺必须一起动的相邻词句。其余部分一个字都不要改，标点、换行、空行都保持原样。
+- 批注没提的事不要做：不要顺手润色，不要增删内容。
+- 保持这份稿子原来的语气和写法。${cardText === '' ? '' : '\n- 改的那几句也要符合下面的风格卡。'}
+
+<稿子>
+${text}
+</稿子>
+
+<批注>
+${comments.map((c, i) => `${i + 1}. 针对「${c.quote}」：${c.note}`).join('\n')}
+</批注>${cardText === '' ? '' : `\n\n<风格卡>\n${cardText}\n</风格卡>`}`
 }
 
 export const DENOISE_SYSTEM = EXTRACT_SYSTEM

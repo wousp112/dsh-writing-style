@@ -51,7 +51,7 @@ test('工具返回：规则、样本、改稿对齐全；空卡有明确说法',
   assert.match(text, /<全部生效规则 共1条>/)
   assert.match(text, /给出1篇，共2篇/)
   assert.match(text, /<AI初稿>\n初稿原文\n<\/AI初稿>\n<用户终稿>\n终稿原文/)
-  assert.match(text, /直接输出正文/)
+  assert.match(text, /代码块里只放成稿本身/)
   assert.match(renderLoadResult(card(), [], [], []), /这张卡还是空的/)
 })
 

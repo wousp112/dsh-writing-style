@@ -1,15 +1,19 @@
 // DSH 语言风格卡插件：界面侧入口。
-// 入口：回复下方操作行的「改稿并记住」按钮、编辑框、候选规则确认卡、输入框切卡、左侧栏的风格卡页面。
+// 入口：回复下方的「改稿」按钮、右侧面板里的改稿页（面板用不了时是弹窗）、学到的写法确认、输入框切卡、左侧栏的风格卡页面。
 import React, { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import css from './style.css'
 import { isChinese, localize, tr } from './i18n.js'
 import { shortlist } from '../shared/pick.js'
+import { commentRanges, extractDrafts, isDelivery } from '../shared/draft.js'
 
 export const name = 'style-card-client'
 export const inject = ['slots']
 
 const PAGE_ID = 'dsh-writing-style.cards'
+/** 右侧面板里「改稿」这一页的类型。id 在整个面板系统里唯一，用包名开头。 */
+const TAB_ID = 'dsh-writing-style/draft'
+const TAB_KIND = 'style-card-draft'
 /** 页面自己的版本，打包时写进来。和后台报的版本不一致，说明插件更新后还没重启。 */
 const VERSION = typeof __STYLE_CARD_VERSION__ === 'string' ? __STYLE_CARD_VERSION__ : ''
 const h = localize(React.createElement)
@@ -102,6 +106,8 @@ const PlusIcon = () => h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', f
   h('path', { d: 'M8 3v10M3 8h10' }))
 const MoreIcon = () => h('svg', { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'currentColor', 'aria-hidden': true },
   h('circle', { cx: 3.5, cy: 8, r: 1.1 }), h('circle', { cx: 8, cy: 8, r: 1.1 }), h('circle', { cx: 12.5, cy: 8, r: 1.1 }))
+const CloseIcon = () => h('svg', { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', 'aria-hidden': true },
+  h('path', { d: 'M4 4l8 8M12 4l-8 8' }))
 const TrashIcon = () => h('svg', { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
   h('path', { d: 'M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5M6.8 7v3.5M9.2 7v3.5' }))
 
@@ -166,6 +172,36 @@ function Notice({ text, ok, onDone }) {
 
 // ---------- 回复下方的入口 ----------
 
+/**
+ * 这一轮里模型有没有读风格卡。只有读了卡才是在写稿，才会自动把成稿打开。
+ * 按节点的先后顺序看：上一轮收尾之后、这一轮收尾之前，有没有读卡的工具调用。
+ */
+function turnLoadedCard(snapshot, turn) {
+  try {
+    let loaded = false
+    for (const key of snapshot.order ?? []) {
+      const node = snapshot.nodes.get(key)
+      if (node?.kind === 'tool-call' && node.data?.root?.name === 'style_card_load') loaded = true
+      if (node?.kind === 'turn-tail') {
+        if (node.data?.turn === turn) return loaded
+        loaded = false
+      }
+    }
+  } catch { /* 当作没读 */ }
+  return false
+}
+/** 会话里最后一轮的轮次。 */
+function lastTurn(snapshot) {
+  let max = -1
+  try {
+    for (const key of snapshot.order ?? []) {
+      const node = snapshot.nodes.get(key)
+      if (node?.kind === 'turn-tail' && typeof node.data?.turn === 'number') max = Math.max(max, node.data.turn)
+    }
+  } catch { /* 当作没有 */ }
+  return max
+}
+
 /** 操作行里的图标按钮。本轮用过风格卡时让位给上方的文字按钮，不重复出现。 */
 function EditAction({ messageId, useChat, openEditor }) {
   const text = useChat(snapshot => replyText(snapshot, messageId))
@@ -176,26 +212,44 @@ function EditAction({ messageId, useChat, openEditor }) {
   const { Tooltip } = primitives()
   if (!text || usedCard) return null
   const button = h('button', {
-    type: 'button', className: 'sc-action', 'aria-label': '改稿并记住',
-    onClick: () => openEditor({ messageId, draft: text }),
+    type: 'button', className: 'sc-action', 'aria-label': '改稿',
+    onClick: () => openEditor({ messageId, reply: text }),
   }, h(PencilIcon))
-  return Tooltip ? h(Tooltip, { label: '改稿并记住', side: 'bottom' }, button) : button
+  return Tooltip ? h(Tooltip, { label: '改稿', side: 'bottom' }, button) : button
 }
 
-/** 操作行上方的文字按钮。只在本轮读过风格卡的回复下出现。 */
-function TailEdit({ turn: location, useChat, openEditor }) {
+/**
+ * 操作行上方的「改稿」按钮，只在读过风格卡的会话里出现。
+ * 模型刚写完一篇稿时，不等人点，直接把成稿开在右侧面板里：稿子一出来就在能改的地方。
+ */
+function TailEdit({ turn: location, useChat, openEditor, isFresh }) {
   // 宿主给的是轮次对象（rc.1 起），兼容直接给数字的情况。
   const turn = typeof location === 'number' ? location : location?.turn
   const usedCard = useChat(snapshot => turnUsedCard(snapshot, turn))
+  const loadedNow = useChat(snapshot => turnLoadedCard(snapshot, turn))
+  const isLast = useChat(snapshot => lastTurn(snapshot) === turn)
   const messageId = useChat(snapshot => findTail(snapshot, d => d.turn === turn)?.closing?.finalNode?.messageId ?? '')
   const text = useChat(snapshot => blocksText(findTail(snapshot, d => d.turn === turn)?.closing))
+  const endedAt = useChat(snapshot => findTail(snapshot, d => d.turn === turn)?.time)
+  // 这条回复是不是在交稿：这一轮读了卡，或者会话里读过卡（比如让它「再短一点」），并且回复里单独放着一份成稿。
+  const delivers = (loadedNow || usedCard) && isDelivery(text, { loadedNow })
+  useEffect(() => {
+    if (!messageId || !text) return undefined
+    // 等正文不再变了再判断：会话里最后一条、是在交稿、而且是刚写完的，才自动打开。
+    const timer = setTimeout(() => { if (isLast && delivers && isFresh(messageId, endedAt)) openEditor({ messageId, reply: text, auto: true }) }, 1200)
+    return () => clearTimeout(timer)
+  }, [messageId, text, delivers, isLast])
   if (!usedCard || !messageId || !text) return null
   return h('div', { className: 'sc-tail' },
-    h('button', { type: 'button', className: 'sc-tail-btn', onClick: () => openEditor({ messageId, draft: text }) }, h(PencilIcon), '改稿并记住'))
+    h('button', { type: 'button', className: 'sc-tail-btn', onClick: () => openEditor({ messageId, reply: text }) }, h(PencilIcon), '改稿'))
 }
 
-// ---------- 编辑框 + 候选规则确认卡 ----------
+// ---------- 改稿：编辑、批注、确认学到的写法 ----------
 
+/**
+ * 一条学到的写法，等用户确认。
+ * 先给「改了什么」（改前 → 改后），再给「为什么」（提炼出的写法）：用户先认出这是自己刚才的哪一处改动，才判断得了该不该记。
+ */
 function RuleCandidate({ item, cardId, onDone }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
@@ -204,8 +258,11 @@ function RuleCandidate({ item, cardId, onDone }) {
     try { await api('pending/resolve', { cardId, pendingId: item.id, action }); onDone(item.id) } catch (e) { setError(e.message); setBusy(false) }
   }
   return h('div', { className: 'sc-rule' },
+    (item.before || item.after) && h('p', { className: 'sc-pair' },
+      item.before && h('s', null, item.before),
+      item.before && item.after && h('span', { 'aria-hidden': true }, '→'),
+      item.after && h('span', null, item.after)),
     h('div', { className: 'sc-rule-title' }, item.rule),
-    (item.before || item.after) && h('p', { className: 'sc-pair' }, h('s', null, item.before), h('span', { 'aria-hidden': true }, '→'), h('span', null, item.after)),
     item.conflicts?.length > 0 && h('div', { className: 'sc-conflict' },
       h('span', null, '将替换下面这条写法，可随时恢复'),
       item.conflicts.map(c => h('span', { key: c.rule_id, className: 'sc-conflict-old' }, c.rule ?? c.rule_id))),
@@ -215,34 +272,165 @@ function RuleCandidate({ item, cardId, onDone }) {
       h('button', { type: 'button', className: 'sc-btn', disabled: busy, onClick: () => act('ignore') }, '忽略')))
 }
 
-function Overlay({ useEditor, useCards, close, setDraft, commit, retryCopy, dismissResult, resolveOne, acceptAll }) {
+/** 选中的那段文字在屏幕上的位置。输入框本身量不出来，借下面垫着的那层同样排版的文字来量。 */
+function rangeRect(mirror, start, end) {
+  try {
+    const range = document.createRange()
+    const walker = document.createTreeWalker(mirror, NodeFilter.SHOW_TEXT)
+    let pos = 0
+    let started = false
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const len = node.data.length
+      if (!started && start <= pos + len) { range.setStart(node, start - pos); started = true }
+      if (started && end <= pos + len) { range.setEnd(node, end - pos); return range.getClientRects()[0] ?? range.getBoundingClientRect() }
+      pos += len
+    }
+  } catch { /* 量不出来就不显示批注入口 */ }
+  return null
+}
+
+/**
+ * 成稿的编辑区：直接改字；选中一段可以写批注。
+ * 输入框下面垫着一层同样排版的文字，用来标出被批注的句子，也用来量选区的位置。
+ */
+function DraftText({ text, comments, readOnly, onChange, onAnnotate }) {
+  const mirrorRef = useRef(null)
+  const areaRef = useRef(null)
+  const noteRef = useRef(null)
+  const [sel, setSel] = useState(null) // { quote, left, top }
+  const [note, setNote] = useState(null) // null 表示还没开始写
+  const marks = sel && note !== null ? [...comments, { quote: sel.quote }] : comments
+  const parts = []
+  let at = 0
+  commentRanges(text, marks).forEach(([a, b], i) => {
+    if (a > at) parts.push(text.slice(at, a))
+    parts.push(React.createElement('mark', { key: i }, text.slice(a, b)))
+    at = b
+  })
+  parts.push(text.slice(at))
+  const closeSel = () => { setSel(null); setNote(null) }
+  const readSelection = () => {
+    if (note !== null) return
+    const area = areaRef.current
+    if (!area || readOnly) return
+    const { selectionStart: start, selectionEnd: end } = area
+    const quote = text.slice(start, end)
+    if (start === end || quote.trim() === '') { setSel(null); return }
+    const rect = rangeRect(mirrorRef.current, start, end)
+    if (!rect) { setSel(null); return }
+    const left = Math.min(Math.max(8, rect.left), window.innerWidth - 280)
+    const top = rect.top > 52 ? rect.top - 44 : rect.bottom + 8
+    setSel({ quote: quote.trim().slice(0, 300), left, top })
+  }
+  const submit = () => {
+    if (!sel || !note || note.trim() === '') return
+    onAnnotate({ quote: sel.quote, note: note.trim() })
+    closeSel()
+  }
+  useEffect(() => { if (note !== null) noteRef.current?.focus() }, [note !== null])
+  const popover = sel && createPortal(h('div', { className: 'sc-annotate', style: { left: sel.left, top: sel.top }, onMouseDown: (e) => { if (e.target.tagName !== 'INPUT') e.preventDefault() } },
+    note === null
+      ? h('button', { type: 'button', className: 'sc-btn sc-btn-sm', onClick: () => setNote('') }, '批注')
+      : h('form', { className: 'sc-row', onSubmit: (e) => { e.preventDefault(); submit() } },
+        h('input', { ref: noteRef, className: 'sc-input sc-annotate-input', 'aria-label': '批注', placeholder: '这里想怎么改', value: note, maxLength: 500, onChange: e => setNote(e.target.value), onKeyDown: (e) => { if (e.key === 'Escape') { e.stopPropagation(); closeSel(); areaRef.current?.focus() } } }),
+        h('button', { type: 'submit', className: 'sc-btn sc-btn-primary sc-btn-sm', disabled: note.trim() === '' }, '添加'))), document.body)
+  return h('div', { className: 'sc-doc-scroll', onScroll: () => { if (note === null) setSel(null) } },
+    h('div', { className: 'sc-doc' },
+      // 垫在下面的那层：字是透明的，只露出批注的底色。末尾补一个零宽字符，最后一行是空行时高度才对得上。
+      React.createElement('div', { className: 'sc-doc-mirror', 'aria-hidden': true, ref: mirrorRef }, ...parts, '​'),
+      h('textarea', {
+        ref: areaRef, className: 'sc-doc-area', 'aria-label': '成稿', autoFocus: true, spellCheck: false, value: text, readOnly,
+        onChange: (e) => { setSel(null); onChange(e.target.value) },
+        onSelect: readSelection, onMouseUp: readSelection, onKeyUp: readSelection,
+        onBlur: () => { if (note === null) setTimeout(() => setSel(s => (document.activeElement === noteRef.current ? s : null)), 120) },
+      })),
+    popover)
+}
+
+/** 改稿：直接改字、选中写批注、按批注修改、复制终稿。面板和弹窗里用的是同一个。 */
+function DraftEditor({ editing, actions }) {
+  const pending = editing.comments
+  const changed = editing.text !== editing.draft || pending.length > 0 || editing.applied.length > 0
+  const busy = editing.revising === true
+  return h('div', { className: 'sc-draft' },
+    editing.drafts.length > 1 && h('div', { className: 'sc-tabs', role: 'tablist', 'aria-label': '成稿' },
+      editing.drafts.map((_, i) => h('button', { key: i, type: 'button', role: 'tab', 'aria-selected': i === editing.index, className: `sc-tab${i === editing.index ? ' sc-tab-on' : ''}`, disabled: busy, onClick: () => actions.pickDraft(i) }, `第 ${i + 1} 稿`))),
+    h(DraftText, { key: `${editing.messageId}:${editing.index}`, text: editing.text, comments: pending, readOnly: busy || editing.copyFailed === true, onChange: actions.setText, onAnnotate: actions.addComment }),
+    pending.length === 0 && editing.applied.length === 0 && h('p', { className: 'sc-hint' }, '直接修改，或选中文字添加批注'),
+    pending.length > 0 && h('div', { className: 'sc-notes' },
+      pending.map(c => h('div', { key: c.id, className: 'sc-note' },
+        h('div', { className: 'sc-note-body' },
+          React.createElement('span', { className: 'sc-note-quote' }, c.quote),
+          React.createElement('span', { className: 'sc-note-text' }, c.note)),
+        !busy && h(IconBtn, { label: '删除批注', onClick: () => actions.removeComment(c.id) }, icon('IconCloseOutlineRegular', CloseIcon))))),
+    editing.undo && h('div', { className: 'sc-row sc-row-between sc-revised' },
+      h('span', { className: 'sc-sub' }, `已按 ${editing.applied.length} 条批注修改`),
+      h('button', { type: 'button', className: 'sc-link', onClick: actions.undoRevise }, '撤销')),
+    editing.error && h('span', { className: 'sc-error' }, editing.error),
+    editing.copyFailed === true
+      ? h('div', { className: 'sc-row sc-row-between sc-draft-bar' },
+        h('span', { className: 'sc-error' }, '无法复制，请重试或手动全选复制'),
+        h('button', { type: 'button', className: 'sc-btn sc-btn-primary sc-btn-lg', onClick: actions.retryCopy }, '重新复制'))
+      : h('div', { className: 'sc-row sc-row-between sc-draft-bar' },
+        h('button', { type: 'button', className: 'sc-link sc-link-edge', disabled: !changed || busy, onClick: actions.restore }, '还原初稿'),
+        h('div', { className: 'sc-row' },
+          pending.length > 0 && h('button', { type: 'button', className: 'sc-btn sc-btn-lg', disabled: busy, onClick: actions.revise }, busy ? '正在修改…' : '按批注修改'),
+          h('button', { type: 'button', className: 'sc-btn sc-btn-primary sc-btn-lg', disabled: busy, onClick: actions.commit }, '复制终稿 & 记住改法'))))
+}
+
+/** 复制之后：告诉用户这次改了什么、它从中学到了什么，由用户决定记不记。 */
+function DraftResult({ result, cards, actions, onClose }) {
+  const r = result
+  const title = r === null ? '已复制终稿'
+    : r.status === 'working' ? '已复制终稿，正在分析你的修改…'
+      : r.status === 'error' ? '已复制终稿'
+        : r.candidates.length > 0 ? `已复制终稿，学到 ${r.candidates.length} 条写法`
+          : r.unchanged ? '已复制终稿' : '已复制终稿。这次改的是内容，没有新写法'
+  return h('div', { className: 'sc-draft sc-draft-result', role: 'status' },
+    h('p', { className: 'sc-result-title' }, title),
+    r?.status === 'error' && h('span', { className: 'sc-error' }, `无法提炼这次的改法：${r.error}`),
+    r?.status === 'done' && r.candidates.length > 0 && cards.length > 1
+      && h('span', { className: 'sc-sub' }, `将加入「${cards.find(c => c.id === r.cardId)?.name ?? r.cardId}」`),
+    r?.status === 'done' && r.candidates.length > 0 && h('div', { className: 'sc-list' }, r.candidates.map(item => h(RuleCandidate, { key: item.id, item, cardId: r.cardId, onDone: actions.resolveOne }))),
+    h('div', { className: 'sc-row sc-row-between sc-draft-bar' },
+      r?.status === 'done' && r.candidates.length > 1 ? h('button', { type: 'button', className: 'sc-link sc-link-edge', onClick: actions.acceptAll }, '全部加入') : h('span'),
+      h('button', { type: 'button', className: 'sc-btn sc-btn-lg', onClick: onClose }, '关闭')))
+}
+
+/** 右侧面板里的「改稿」页。做法照宿主的「计划审阅」：文档开在会话右边，在那里看和改。 */
+function DraftTab({ useTabInfo, useEditor, useCards, closeTab, dropTab, ...actions }) {
+  const info = useTabInfo()
+  const state = useEditor(s => s)
+  const cards = useCards(s => s.cards)
+  const address = info?.tab?.navigation?.address ?? ''
+  let messageId = ''
+  try { messageId = decodeURIComponent(address.split('/').pop() ?? '') } catch { /* 地址不对就当作已关闭 */ }
+  const editing = state.editing
+  const stale = !editing || editing.messageId !== messageId
+  // 这一页对应的稿已经不在了（比如重启之后面板把旧页面恢复出来，或者改去改另一篇了）：自己关掉，不留一个空页。
+  useEffect(() => { if (stale && info?.tab?.id) dropTab(info.tab.id) }, [stale])
+  if (stale) return h('div', { className: 'sc-pane sc-pane-empty' }, h('p', { className: 'sc-sub' }, '这篇稿已经关闭'))
+  return h('div', { className: 'sc-pane' },
+    editing.done === true
+      ? h(DraftResult, { result: state.result, cards, actions, onClose: () => closeTab(info.tab.id) })
+      : h(DraftEditor, { editing, actions }))
+}
+
+/** 会话里的浮层：右侧面板用不了时，改稿退回到弹窗；弹窗关掉后，学到的写法在右下角等确认。 */
+function Overlay({ useEditor, useCards, markSeen, close, dismissResult, ...actions }) {
   const state = useEditor(s => s)
   const cards = useCards(s => s.cards)
   const { Modal } = primitives()
-  const open = state.editing !== null
-  const changed = open && state.editing.text !== state.editing.draft
-  // 剪贴板写入失败时编辑框不关，让用户能拿到终稿。改法已经在后台提炼，不会重复记。
-  const copyFailed = open && state.editing.copyFailed === true
-  const footer = copyFailed
-    ? h('div', { className: 'sc-row sc-row-between' },
-      h('span', { className: 'sc-error' }, '无法复制，请重试或手动全选复制'),
-      h('button', { type: 'button', className: 'sc-btn sc-btn-primary sc-btn-lg', onClick: retryCopy }, '重新复制'))
-    : h('div', { className: 'sc-row sc-row-between' },
-      h('button', { type: 'button', className: 'sc-link sc-link-edge', disabled: !changed, onClick: () => setDraft(state.editing.draft) }, '还原初稿'),
-      h('button', { type: 'button', className: 'sc-btn sc-btn-primary sc-btn-lg', onClick: commit }, '复制终稿 & 记住改法'))
-  const body = open && h('div', { className: 'sc-editor-body' },
-    h('textarea', {
-      className: 'sc-textarea', 'aria-label': '终稿', autoFocus: true, value: state.editing.text,
-      readOnly: copyFailed, onChange: e => setDraft(e.target.value),
-      onKeyDown: (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (copyFailed) retryCopy(); else commit() } },
-    }),
-    h('p', { className: 'sc-hint' }, '改成你会发出的版本'))
-  const editor = Modal
-    ? h(Modal, { open, title: '改稿并记住', closeLabel: '关闭', onClose: close, className: 'sc-editor', footer }, body)
+  useEffect(() => { markSeen() }, [])
+  const inModal = state.surface === 'modal'
+  const open = inModal && state.editing !== null && state.editing.done !== true
+  const body = open && h(DraftEditor, { editing: state.editing, actions })
+  const editor = !inModal ? null : Modal
+    ? h(Modal, { open, title: '改稿', closeLabel: '关闭', onClose: close, className: 'sc-editor' }, body)
     : open && createPortal(h('div', { className: 'sc-float', style: { bottom: '20%', width: 'min(680px, calc(100vw - 40px))' } },
-      h('div', { className: 'sc-float-head' }, '改稿并记住', h('button', { type: 'button', className: 'sc-x', onClick: close }, '×')), body, footer), document.body)
+      h('div', { className: 'sc-float-head' }, '改稿', h('button', { type: 'button', className: 'sc-x', 'aria-label': '关闭', onClick: close }, '×')), body), document.body)
 
-  const r = state.result
+  const r = inModal ? state.result : null
   // 没有要用户处理的东西时，提示自己消失。
   const idle = r !== null && r.status === 'done' && r.candidates.length === 0
   useEffect(() => {
@@ -261,8 +449,8 @@ function Overlay({ useEditor, useCards, close, setDraft, commit, retryCopy, dism
     r.status === 'error' && h('span', { className: 'sc-error' }, r.error),
     r.status === 'done' && r.candidates.length > 0 && cards.length > 1
       && h('span', { className: 'sc-sub' }, `将加入「${cards.find(c => c.id === r.cardId)?.name ?? r.cardId}」`),
-    r.status === 'done' && r.candidates.map(item => h(RuleCandidate, { key: item.id, item, cardId: r.cardId, onDone: resolveOne })),
-    r.status === 'done' && r.candidates.length > 1 && h('button', { type: 'button', className: 'sc-link sc-link-edge', onClick: acceptAll }, '全部加入')), document.body)
+    r.status === 'done' && r.candidates.map(item => h(RuleCandidate, { key: item.id, item, cardId: r.cardId, onDone: actions.resolveOne })),
+    r.status === 'done' && r.candidates.length > 1 && h('button', { type: 'button', className: 'sc-link sc-link-edge', onClick: actions.acceptAll }, '全部加入')), document.body)
   return h(React.Fragment, null, editor, float)
 }
 
@@ -670,7 +858,7 @@ function CardsPage({ useCards, refresh }) {
       h('div', { className: 'sc-row' },
         h('button', { type: 'button', className: 'sc-btn sc-btn-primary sc-btn-lg', onClick: () => setMode('find') }, '自动查找'),
         h('button', { type: 'button', className: 'sc-btn sc-btn-lg', onClick: () => setMode('import') }, '手动导入')),
-      h('p', { className: 'sc-sub' }, '也可以跳过，直接在会话里点回复下方的「改稿并记住」')),
+      h('p', { className: 'sc-sub' }, '也可以跳过，在会话里让它写一篇，直接改它的稿')),
 
     !empty && !flowing && h(React.Fragment, null,
       // 风格卡一栏：每张卡一个标签，后面跟「新建」；这张卡的其他操作收在右边的「更多」里。
@@ -689,7 +877,7 @@ function CardsPage({ useCards, refresh }) {
       h('section', { className: 'sc-section' },
         h('h2', null, '写法', active.length > 0 && h('span', { className: 'sc-count' }, active.length)),
         active.length === 0
-          ? h('p', { className: 'sc-empty' }, '还没有写法。在会话里点回复下方的「改稿并记住」，学到的写法会显示在这里')
+          ? h('p', { className: 'sc-empty' }, '还没有写法。在会话里改它写的稿，学到的写法会显示在这里')
           : h('div', { className: 'sc-list' }, active.map(r => h(RuleRow, { key: r.id, rule: r, cardId: card.id, run }))),
         off.length > 0 && h('button', { type: 'button', className: 'sc-rest', 'aria-expanded': showOff, onClick: () => setShowOff(!showOff) }, showOff ? '收起' : `已停用 ${off.length} 条`),
         showOff && off.length > 0 && h('div', { className: 'sc-list' }, off.map(r => h('div', { key: r.id, className: 'sc-rule sc-rule-off' },
@@ -746,47 +934,74 @@ export function apply(ctx) {
     try { const data = await api('state'); cards.set({ cards: data.cards, detail: data.detail, root: data.root ?? '', error: null, loaded: true, version: data.version ?? '' }) } catch (e) { cards.set({ error: e.message }) }
   }
 
+  // 每个会话一份改稿状态：正在改的稿（editing）、复制之后的学习结果（result）、开在哪（surface）。
   const editors = new Map()
   const editorFor = (sessionId) => {
     let store = editors.get(sessionId)
-    if (store === undefined) { store = createStore({ editing: null, result: null }); editors.set(sessionId, store) }
+    if (store === undefined) { store = createStore({ editing: null, result: null, surface: 'modal', visible: false }); editors.set(sessionId, store) }
     return store
   }
-  const overlayInject = (sessionId) => {
+  /** 右侧面板。宿主没有这个能力时是 null，改稿退回到弹窗。 */
+  let panel = null
+  /** 每个会话第一次出现在屏幕上的时间，和已经见过的回复：用来分辨「刚写完的」和「翻出来的旧回复」。 */
+  const sessionSeen = new Map()
+  const knownReplies = new Set()
+  let commentSeq = 0
+
+  const editorActions = (sessionId) => {
     const store = editorFor(sessionId)
+    const edit = patch => store.set(s => ({ editing: s.editing && { ...s.editing, ...(typeof patch === 'function' ? patch(s.editing) : patch) } }))
     return {
-      hooks: { editor: store, cards },
-      close: () => store.set({ editing: null }),
-      setDraft: text => store.set(s => ({ editing: s.editing && { ...s.editing, text } })),
-      dismissResult: () => store.set({ result: null }),
+      setText: text => edit({ text, error: null }),
+      pickDraft: index => edit(e => ({ index, draft: e.drafts[index], text: e.drafts[index], comments: [], applied: [], undo: null, error: null })),
+      addComment: comment => edit(e => ({ comments: [...e.comments, { id: `c${++commentSeq}`, ...comment }], error: null })),
+      removeComment: id => edit(e => ({ comments: e.comments.filter(c => c.id !== id) })),
+      restore: () => edit(e => ({ text: e.draft, comments: [], applied: [], undo: null, error: null })),
+      // 按批注修改：把稿子和批注交给模型，在原地改。改完能撤销。
+      revise: async () => {
+        const before = store.getSnapshot().editing
+        if (!before || before.comments.length === 0 || before.revising) return
+        edit({ revising: true, error: null })
+        try {
+          const { text } = await api('revise', { sessionId, text: before.text, comments: before.comments })
+          edit(cur => (cur.messageId !== before.messageId || cur.index !== before.index ? { revising: false }
+            : { text, comments: [], applied: [...before.applied, ...before.comments], undo: { text: before.text, comments: before.comments, applied: before.applied }, revising: false }))
+        } catch (e) { edit({ revising: false, error: e.message }) }
+      },
+      undoRevise: () => edit(e => (e.undo ? { text: e.undo.text, comments: e.undo.comments, applied: e.undo.applied, undo: null } : {})),
       resolveOne: id => store.set((s) => {
-        const left = s.result?.candidates?.filter(c => c.id !== id) ?? []
-        return { result: left.length > 0 ? { ...s.result, candidates: left } : null }
+        if (s.result === null) return {}
+        const left = s.result.candidates?.filter(c => c.id !== id) ?? []
+        return { result: { ...s.result, candidates: left, unchanged: left.length === 0 ? true : s.result.unchanged } }
       }),
       acceptAll: async () => {
         const r = store.getSnapshot().result
         if (!r?.candidates?.length) return
         try {
           for (const item of r.candidates) await api('pending/resolve', { cardId: r.cardId, pendingId: item.id, action: 'accept' })
-          store.set({ result: null })
+          store.set({ result: { ...r, candidates: [], unchanged: true } })
         } catch (e) { store.set({ result: { ...r, status: 'error', error: e.message, candidates: [] } }) }
         void refresh()
       },
       retryCopy: async () => {
-        const editing = store.getSnapshot().editing
-        if (editing !== null && await copyText(editing.text)) store.set({ editing: null })
+        const s = store.getSnapshot()
+        if (s.editing === null || !(await copyText(s.editing.text))) return
+        store.set({ editing: s.surface === 'panel' ? { ...s.editing, copyFailed: false, done: true } : null })
       },
       commit: async () => {
-        const editing = store.getSnapshot().editing
-        if (editing === null) return
-        // 先复制、先收起，再在后台提炼：用户点完通常马上切去别处粘贴。
-        if (editing.copyFailed) return
+        const s = store.getSnapshot()
+        const editing = s.editing
+        if (editing === null || editing.copyFailed || editing.revising) return
+        // 先复制，再在后台提炼：用户点完通常马上切去别处粘贴。
         const copied = await copyText(editing.text)
-        store.set({ editing: copied ? null : { ...editing, copyFailed: true }, result: { status: 'working', copied, candidates: [] } })
+        // 面板里：留在原地，换成「学到了什么」。弹窗里：收起弹窗，结果在右下角。复制失败：编辑区不关，让用户能拿到终稿。
+        store.set({ editing: !copied ? { ...editing, copyFailed: true } : s.surface === 'panel' ? { ...editing, done: true } : null, result: { status: 'working', copied, candidates: [] } })
+        // 改过的字和写过的批注都是用户的意见，一起交给提炼。
+        const comments = [...editing.applied, ...editing.comments].map(({ quote, note }) => ({ quote, note }))
         try {
-          const data = await api('learn', { sessionId, messageId: editing.messageId, draft: editing.draft, final: editing.text })
-          const unchanged = editing.text.trim() === editing.draft.trim()
-          // 没改字又没复制成功：没有任何可报告的事，编辑框里已经有错误提示。
+          const data = await api('learn', { sessionId, messageId: editing.messageId, draft: editing.draft, final: editing.text, comments })
+          const unchanged = editing.text.trim() === editing.draft.trim() && comments.length === 0
+          // 没改字又没复制成功：没有任何可报告的事，编辑区里已经有错误提示。
           store.set({ result: unchanged && !copied ? null : { status: 'done', copied, cardId: data.cardId, candidates: data.candidates, unchanged } })
           void refresh()
         } catch (e) {
@@ -795,11 +1010,54 @@ export function apply(ctx) {
       },
     }
   }
+  const overlayInject = (sessionId) => {
+    const store = editorFor(sessionId)
+    return {
+      hooks: { editor: store, cards },
+      markSeen: () => { if (!sessionSeen.has(sessionId)) sessionSeen.set(sessionId, Date.now()) },
+      // 关掉弹窗不丢稿：再点同一条回复的「改稿」，接着改。
+      close: () => store.set({ visible: false, surface: 'closed' }),
+      dismissResult: () => store.set({ result: null }),
+      ...editorActions(sessionId),
+    }
+  }
 
   const entryInject = sessionId => ({
-    openEditor: ({ messageId, draft }) => {
-      editorFor(sessionId).set({ editing: { messageId, draft, text: draft } })
-      api('event', { type: 'edit_open', sessionId }).catch(() => {})
+    /**
+     * 是不是刚写完的回复。每条回复只问一次；翻出来的旧回复不算。
+     * 优先看这一轮结束的时间；拿不到时间时，看它是不是在会话打开之后过了一阵才出现的。
+     */
+    isFresh: (messageId, endedAt) => {
+      const key = `${sessionId}:${messageId}`
+      if (knownReplies.has(key)) return false
+      knownReplies.add(key)
+      const ended = endedAt == null ? NaN : new Date(endedAt).getTime()
+      if (Number.isFinite(ended)) return Date.now() - ended < 60_000
+      const seen = sessionSeen.get(sessionId)
+      return seen !== undefined && Date.now() - seen > 4000
+    },
+    /** 打开改稿。auto 是模型刚写完时自动打开：只开在右侧面板里，手上有没改完的稿就不打扰。 */
+    openEditor: ({ messageId, reply, auto = false }) => {
+      const store = editorFor(sessionId)
+      const current = store.getSnapshot().editing
+      const dirty = current !== null && current.done !== true && (current.text !== current.draft || current.comments.length > 0 || current.applied.length > 0)
+      if (auto && (panel === null || dirty)) return
+      // 正在改的就是这一篇：不重来，接着改。
+      if (current === null || current.messageId !== messageId || current.done === true) {
+        const drafts = extractDrafts(reply)
+        if (drafts.length === 0) return
+        const index = drafts.reduce((best, d, i) => (d.length > drafts[best].length ? i : best), 0)
+        store.set({
+          editing: { messageId, drafts, index, draft: drafts[index], text: drafts[index], comments: [], applied: [], undo: null, revising: false, copyFailed: false, error: null, done: false },
+          result: null,
+        })
+      }
+      let surface = 'modal'
+      if (panel !== null) {
+        try { panel.open(sessionId, messageId); surface = 'panel' } catch (error) { console.error('[style-card] 右侧面板打不开，改用弹窗', error) }
+      }
+      store.set({ surface, visible: true })
+      if (!auto) api('event', { type: 'edit_open', sessionId }).catch(() => {})
     },
   })
   safely('改稿图标按钮', () => ctx.slots.inject('conversation.chat.assistant-actions', () => ctx.slots.register({
@@ -812,6 +1070,38 @@ export function apply(ctx) {
   safely('编辑框', () => ctx.slots.inject('conversation.input.overlay', () => ctx.slots.register({
     name: 'conversation.input.overlay', id: 'style-card-editor', order: 30, inject: overlayInject,
   }, Overlay)))
+
+  // 右侧面板里的改稿页。宿主提供右侧面板时才有；做法照宿主的「计划审阅」。
+  safely('右侧改稿面板', () => {
+    if (typeof ctx.inject !== 'function') return
+    ctx.inject(['sidebarRight', 'sidebarRightTabs'], (host) => {
+      const address = (sessionId, messageId) => `dsh-resource://${TAB_KIND}/${encodeURIComponent(sessionId)}/${encodeURIComponent(messageId)}`
+      safely('右侧改稿面板类型', () => host.effect(() => host.sidebarRightTabs.register({
+        id: TAB_ID, kind: TAB_KIND, patterns: [`dsh-resource://${TAB_KIND}/**`], title: () => tr('改稿'),
+      })))
+      safely('右侧改稿面板正文', () => host.slots.inject('sidebar.right.pane.tab', () => host.slots.register({
+        name: 'sidebar.right.pane.tab', key: TAB_ID,
+        inject: (sessionId) => {
+          const store = editorFor(sessionId)
+          return {
+            hooks: { editor: store, cards },
+            ...editorActions(sessionId),
+            // 关掉这一页。稿已经复制完的，连同结果一起收掉；没改完的留着，再点「改稿」接着改。
+            dropTab: (tabId) => { try { host.sidebarRight.close(tabId) } catch { /* 已经关了 */ } },
+            closeTab: (tabId) => {
+              const editing = store.getSnapshot().editing
+              if (editing === null || editing.done === true) store.set({ editing: null, result: null })
+              try { host.sidebarRight.close(tabId) } catch { /* 已经关了 */ }
+            },
+          }
+        },
+      }, DraftTab)))
+      panel = {
+        open: (sessionId, messageId) => host.sidebarRight.openResource(address(sessionId, messageId)),
+      }
+      host.effect(() => () => { panel = null })
+    })
+  })
 
   safely('切卡入口', () => ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
     name: 'conversation.input.left', id: 'style-card-chip', order: 60,

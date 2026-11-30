@@ -33,7 +33,7 @@ test('界面源码里的每一句中文文案都有英文', () => {
   const src = readFileSync(new URL('../src/client/index.jsx', import.meta.url), 'utf8')
   const literals = [...src.matchAll(/'([^'\n]*[一-鿿][^'\n]*)'/g)].map(m => m[1].replace(/\\n/g, '\n'))
     // 注册失败时写进控制台的标签、路径分隔之类不是界面文案
-    .filter(t => !/注册失败|`|\$\{/.test(t) && !['样式', '改稿图标按钮', '改稿文字按钮', '编辑框', '切卡入口', '风格卡页面', '侧栏入口'].includes(t))
+    .filter(t => !/注册失败|`|\$\{/.test(t) && !t.startsWith('[style-card]') && !['样式', '改稿图标按钮', '改稿文字按钮', '编辑框', '切卡入口', '风格卡页面', '侧栏入口', '右侧改稿面板', '右侧改稿面板类型', '右侧改稿面板正文'].includes(t))
   const missing = [...new Set(literals)].filter(t => tr(t) === t)
   assert.deepEqual(missing, [])
 })

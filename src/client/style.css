@@ -53,7 +53,7 @@
 .sc-quiet { opacity: 0; }
 .sc-quiet { transition: opacity 120ms ease; }
 .sc-rule:hover .sc-quiet, .sc-item:hover .sc-quiet, .sc-quiet:focus-visible { opacity: 1; }
-.sc-btn:focus-visible, .sc-link:focus-visible, .sc-icon-btn:focus-visible, .sc-rest:focus-visible, .sc-tab:focus-visible, .sc-chip:focus-visible, .sc-tail-btn:focus-visible, .sc-action:focus-visible, .sc-menu-item:focus-visible, .sc-input:focus-visible, .sc-textarea:focus-visible {
+.sc-btn:focus-visible, .sc-link:focus-visible, .sc-annotate-input:focus-visible, .sc-icon-btn:focus-visible, .sc-rest:focus-visible, .sc-tab:focus-visible, .sc-chip:focus-visible, .sc-tail-btn:focus-visible, .sc-action:focus-visible, .sc-menu-item:focus-visible, .sc-input:focus-visible, .sc-textarea:focus-visible {
   outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 1px;
 }
 .sc-error { color: var(--dsw-alias-state-error-primary); font-size: 13px; }
@@ -75,6 +75,36 @@
 .sc-editor.sc-editor { width: min(760px, 100%); }
 .sc-editor-body { display: flex; flex-direction: column; gap: 8px; }
 .sc-hint { margin: 0; color: var(--dsw-alias-label-tertiary); font-size: 13px; line-height: 20px; }
+
+/* ---- 改稿：右侧面板里的一页，面板用不了时在弹窗里 ---- */
+.sc-pane { height: 100%; box-sizing: border-box; display: flex; flex-direction: column; padding: 16px 20px 20px; color: var(--dsw-alias-label-primary); font-size: 14px; line-height: 22px; }
+.sc-pane-empty { align-items: center; justify-content: center; }
+.sc-draft { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+/* 成稿：像一页纸。外面这层滚动，里面的输入框跟着内容长高，所以垫在下面的那层永远对得齐。 */
+.sc-doc-scroll { flex: 1; min-height: 120px; overflow-y: auto; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-1); transition: border-color 120ms ease; }
+.sc-doc-scroll:focus-within { border-color: var(--dsw-alias-border-l4); }
+.sc-editor .sc-doc-scroll { flex: none; min-height: 200px; max-height: 56vh; }
+.sc-doc { display: grid; min-height: 100%; }
+.sc-doc > * { grid-area: 1 / 1; box-sizing: border-box; min-width: 0; margin: 0; padding: 16px 20px; border: none; font: inherit; font-size: 15px; line-height: 1.7; letter-spacing: normal; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
+.sc-doc-mirror { color: transparent; pointer-events: none; user-select: none; }
+/* 被批注的句子：淡淡的底色。 */
+.sc-doc-mirror mark { color: transparent; border-radius: 2px; background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d99a00) 30%, transparent); }
+.sc-doc-area { display: block; width: 100%; height: 100%; resize: none; overflow: hidden; background: transparent; color: var(--dsw-alias-label-primary); outline: none; }
+/* 选中文字后浮在旁边的「批注」。 */
+.sc-annotate { position: fixed; z-index: 10000; padding: 4px; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-1); box-shadow: var(--dsw-elevation-prominent, 0 8px 28px rgba(0, 0, 0, 0.18)); }
+.sc-annotate .sc-row { flex-wrap: nowrap; gap: 4px; }
+.sc-annotate-input { width: 220px; height: 28px; }
+.sc-notes { flex: none; display: flex; flex-direction: column; max-height: 30%; overflow-y: auto; }
+.sc-note { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; padding: 8px 0; border-top: 0.5px solid var(--dsw-alias-border-l2); }
+.sc-note:first-child { border-top: none; }
+.sc-note-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.sc-note-quote { padding-left: 8px; border-left: 2px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d99a00) 60%, transparent); color: var(--dsw-alias-label-tertiary); font-size: 13px; line-height: 20px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; word-break: break-word; }
+.sc-note-text { color: var(--dsw-alias-label-primary); word-break: break-word; }
+.sc-draft-bar, .sc-revised { flex: none; }
+.sc-draft > .sc-hint, .sc-draft > .sc-error { flex: none; }
+.sc-result-title { margin: 0; font-size: 15px; line-height: 24px; font-weight: 500; }
+.sc-draft-result .sc-list { flex: 1; min-height: 0; overflow-y: auto; }
+.sc-draft-result .sc-rule { gap: 8px; }
 
 /* ---- 右下角的提示与确认 ---- */
 .sc-float {

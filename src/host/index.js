@@ -6,7 +6,7 @@ import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { StyleCardStore } from './store.js'
 import { createSources, detectSources, listFolder } from './sources.js'
 import {
-  DENOISE_SYSTEM, EXTRACT_SYSTEM, PICK_SYSTEM, TRIGGER_GUIDE, pickPrompt, cardDirectory, denoisePrompt, extractPrompt,
+  DENOISE_SYSTEM, EXTRACT_SYSTEM, PICK_SYSTEM, REVISE_SYSTEM, TRIGGER_GUIDE, pickPrompt, revisePrompt, cardDirectory, denoisePrompt, extractPrompt,
   parseJson, pickEdits, pickSamples, renderLoadResult, renderRules,
 } from './prompts.js'
 import { looksGenerated } from '../shared/pick.js'
@@ -120,6 +120,11 @@ export function apply(ctx) {
     if (lowest === base.config?.reasoningEffort) return base
     try { return await llm.prepareCall({ ...route, reasoningEffort: lowest }, signal) } catch { return base }
   }
+  /** 界面传来的批注：只留有引用原句和意见的，各自截到合理长度。 */
+  const cleanComments = comments => (Array.isArray(comments) ? comments : [])
+    .map(c => ({ quote: String(c?.quote ?? '').trim().slice(0, 300), note: String(c?.note ?? '').trim().slice(0, 500) }))
+    .filter(c => c.note !== '')
+    .slice(0, 20)
   /** 一次辅助调用最长等多久。不跟着页面请求的信号走：桌面版里那个信号可能提前中断。 */
   const ASK_TIMEOUT_MS = 120_000
   async function askModel(sessionId, system, text, _signal, { fast = false } = {}) {
@@ -198,14 +203,30 @@ export function apply(ctx) {
       store.appendEvent(store.resolveCardId(cardId ?? lastLoaded.get(sessionId) ?? selected.get(sessionId)), { type, sessionId })
       return {}
     },
-    /** 改稿并记住：存下初稿/终稿，抽规则候选，放进待确认队列。绝不直接改卡。 */
-    async learn({ sessionId, messageId, draft, final, cardId }, signal) {
+    /** 按批注改稿：把稿子和批注交给模型，在原地改，返回改好的全文。不写进对话。 */
+    async revise({ sessionId, text, comments, cardId }, signal) {
+      const notes = cleanComments(comments)
+      if (typeof text !== 'string' || text.trim() === '') throw new Error('没有可修改的稿子')
+      if (notes.length === 0) throw new Error('还没有批注')
+      const id = store.resolveCardId(cardId ?? lastLoaded.get(sessionId) ?? selected.get(sessionId))
+      const rules = renderRules(store.rules(id))
+      const raw = await askModel(sessionId, REVISE_SYSTEM, revisePrompt(text, notes, rules), signal)
+      // 模型偶尔还是会包一层代码块，去掉。
+      const revised = raw.trim().replace(/^(`{3,}|~{3,})[^\n]*\n([\s\S]*?)\n\1\s*$/, '$2').trim()
+      if (revised === '') throw new Error('无法按批注修改，请重试')
+      store.appendEvent(id, { type: 'revise', sessionId, comments: notes.length })
+      return { text: revised }
+    },
+    /** 改稿后记住改法：存下初稿/终稿，抽规则候选，放进待确认队列。绝不直接改卡。 */
+    async learn({ sessionId, messageId, draft, final, cardId, comments }, signal) {
       if (typeof draft !== 'string' || typeof final !== 'string') throw new Error('缺少初稿或终稿')
       const id = store.resolveCardId(cardId ?? lastLoaded.get(sessionId) ?? selected.get(sessionId))
       const edit = store.appendEdit(id, { sessionId, messageId, draft, final })
       store.appendEvent(id, { type: 'edit_commit', sessionId, editId: edit.id, ratio: edit.ratio })
-      if (draft.trim() === final.trim()) return { cardId: id, ratio: 0, candidates: [] }
-      const raw = await askModel(sessionId, EXTRACT_SYSTEM, extractPrompt(renderRules(store.rules(id)), draft, final), signal)
+      const notes = cleanComments(comments)
+      // 一个字没改、也没写批注：没有可学的。只写了批注没改字，批注本身就是意见，照样学。
+      if (draft.trim() === final.trim() && notes.length === 0) return { cardId: id, ratio: 0, candidates: [] }
+      const raw = await askModel(sessionId, EXTRACT_SYSTEM, extractPrompt(renderRules(store.rules(id)), draft, final, notes), signal)
       const parsed = parseJson(raw)
       const known = new Map(store.rules(id).filter(r => r.status === 'active').map(r => [r.id, r.rule]))
       const candidates = (Array.isArray(parsed?.candidates) ? parsed.candidates : [])
