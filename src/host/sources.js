@@ -1,7 +1,12 @@
 // 自动查找：在本机找用户可能亲手写过的文字。
-// 每个来源是一个小模块，只回答两件事：这台机器上有没有我（detect），有的话列出候选（list）。
+// 每个来源是一个小模块，回答三件事：这台机器上有没有我（places）、大概有多少篇（count）、列出最近的若干篇（list）。
 // 这里只读文件，不调模型，不联网。路径都从系统接口取，不写死某个用户或某个系统。
+//
+// 两条硬规矩（都是在真实机器上踩过的）：
+// 1. 不碰云盘里还没下载到本机的占位文件。读它会触发下载，而且可能等很久。
+// 2. 数篇数时不读文件内容；读内容一律异步、只读最近的若干篇、有时间上限。Host 是单线程的，卡住它整个 DSH 都没反应。
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, extname, join } from 'node:path'
 import { gunzipSync, inflateRawSync } from 'node:zlib'
@@ -10,9 +15,16 @@ const TEXT_EXT = new Set(['.md', '.markdown', '.txt', '.docx'])
 /** 太短学不到写法，太长多半不是随手写的东西。按字符数。 */
 const MIN_CHARS = 80
 const MAX_CHARS = 20000
-const MAX_FILE_BYTES = 2 * 1024 * 1024
+/** 按字节的粗筛，不用读内容：80 个英文字符是 80 字节；2 万个汉字约 60KB。docx 是压缩包，放宽到 2MB。 */
+const MIN_BYTES = 80
+const MAX_TEXT_BYTES = 80 * 1024
+const MAX_DOCX_BYTES = 2 * 1024 * 1024
 const MAX_DEPTH = 5
 const MAX_FILES_PER_SOURCE = 400
+/** 一次遍历最多看这么多个目录项，防止在巨大的目录树里转很久。 */
+const MAX_VISITED = 20000
+/** 读一个来源的内容最多花这么久。 */
+const READ_BUDGET_MS = 4000
 const SKIP_DIRS = new Set(['node_modules', 'Library', 'AppData', 'Applications', 'dist', 'build', 'target', 'vendor', 'venv', '__pycache__', 'templates', 'Templates', '模板'])
 const SKIP_NAMES = /^(readme|changelog|license|licence|contributing|agents|claude|todo|notes?-template)\b/i
 /** 目录里有这些文件，说明是代码仓库，里面的文档不是个人写作。 */
@@ -57,13 +69,10 @@ export function docxText(buffer) {
 /** 去掉 Markdown 文件开头的 front matter，它不是正文。 */
 const stripFrontMatter = text => text.replace(/^﻿?---\r?\n[\s\S]*?\r?\n---\r?\n/, '')
 
-/** 读一个文件的正文。读不了或不合格返回空串。 */
-export function readText(path) {
+/** 把读到的字节变成正文。不合格返回空串。 */
+function decode(path, buffer) {
   try {
-    const stat = statSync(path)
-    if (!stat.isFile() || stat.size > MAX_FILE_BYTES) return ''
-    const ext = extname(path).toLowerCase()
-    const text = ext === '.docx' ? docxText(readFileSync(path)) : stripFrontMatter(readFileSync(path, 'utf8'))
+    const text = extname(path).toLowerCase() === '.docx' ? docxText(buffer) : stripFrontMatter(buffer.toString('utf8'))
     const clean = text.replace(/\r\n/g, '\n').trim()
     // 含大量替换字符，说明不是 UTF-8 文本。
     if ((clean.match(/�/g) ?? []).length > 5) return ''
@@ -71,26 +80,54 @@ export function readText(path) {
   } catch { return '' }
 }
 
+/**
+ * 文件是不是云盘（iCloud 等）里还没下载到本机的占位符：有大小，但磁盘上一个块都没占。
+ * Windows 上 blocks 是 undefined，这里判断不出来，按“在本机”处理。
+ */
+export const isDataless = stat => stat.size > 0 && stat.blocks === 0
+
+/** 按大小和是否在本机做粗筛，不读内容。 */
+function eligible(path, stat) {
+  if (!stat.isFile() || isDataless(stat) || stat.size < MIN_BYTES) return false
+  return stat.size <= (extname(path).toLowerCase() === '.docx' ? MAX_DOCX_BYTES : MAX_TEXT_BYTES)
+}
+
+/** 同步读一个文件的正文。只给小范围使用（测试、单个文件），批量读用 readCandidates。 */
+export function readText(path) {
+  try {
+    const stat = statSync(path)
+    if (!eligible(path, stat)) return ''
+    return decode(path, readFileSync(path))
+  } catch { return '' }
+}
+
 // ---------- 遍历 ----------
 
 const isRepo = dir => REPO_MARKERS.some(m => existsSync(join(dir, m)))
 
-/** 遍历一个目录，返回像个人写作的文件路径。不进隐藏目录和代码仓库。 */
+/**
+ * 遍历一个目录，返回像个人写作的文件：[{ path, size, mtime }]。只看文件信息，不读内容。
+ * 不进隐藏目录和代码仓库，不收没下载到本机的文件。
+ */
 export function walk(root, { skipRepos = true } = {}) {
   const found = []
+  let visited = 0
   const visit = (dir, depth) => {
-    if (found.length >= MAX_FILES_PER_SOURCE || depth > MAX_DEPTH) return
+    if (found.length >= MAX_FILES_PER_SOURCE || depth > MAX_DEPTH || visited >= MAX_VISITED) return
     if (skipRepos && isRepo(dir)) return
     let entries
     try { entries = readdirSync(dir, { withFileTypes: true }) } catch { return }
     for (const entry of entries) {
-      if (found.length >= MAX_FILES_PER_SOURCE) return
+      if (found.length >= MAX_FILES_PER_SOURCE || ++visited >= MAX_VISITED) return
       if (entry.name.startsWith('.') || entry.name.startsWith('~$')) continue
       const path = join(dir, entry.name)
       if (entry.isDirectory()) {
         if (!SKIP_DIRS.has(entry.name)) visit(path, depth + 1)
       } else if (entry.isFile() && TEXT_EXT.has(extname(entry.name).toLowerCase()) && !SKIP_NAMES.test(entry.name)) {
-        found.push(path)
+        try {
+          const stat = statSync(path)
+          if (eligible(path, stat)) found.push({ path, size: stat.size, mtime: stat.mtimeMs })
+        } catch { /* 读不到信息的跳过 */ }
       }
     }
   }
@@ -98,17 +135,21 @@ export function walk(root, { skipRepos = true } = {}) {
   return found
 }
 
-/** 把路径变成候选：读正文、按长度筛、取标题。按修改时间从新到旧。 */
-function toCandidates(paths, sourceId) {
+/**
+ * 从最近改过的开始读内容，凑够 limit 篇或超过时间上限就停。
+ * 异步读，一篇一篇来，不卡住 Host。
+ */
+export async function readCandidates(entries, sourceId, limit, budgetMs = READ_BUDGET_MS) {
+  const deadline = Date.now() + budgetMs
   const rows = []
-  for (const path of paths) {
-    const text = readText(path)
+  for (const entry of [...entries].sort((a, b) => b.mtime - a.mtime)) {
+    if (rows.length >= limit || Date.now() > deadline) break
+    let text = ''
+    try { text = decode(entry.path, await readFile(entry.path)) } catch { /* 读不了的跳过 */ }
     if (text.length < MIN_CHARS || text.length > MAX_CHARS) continue
-    let mtime = 0
-    try { mtime = statSync(path).mtimeMs } catch { /* 用 0 */ }
-    rows.push({ source: sourceId, path, title: basename(path, extname(path)), text, mtime })
+    rows.push({ source: sourceId, path: entry.path, title: basename(entry.path, extname(entry.path)), text, mtime: entry.mtime })
   }
-  return rows.sort((a, b) => b.mtime - a.mtime)
+  return rows
 }
 
 // ---------- 来源 ----------
@@ -178,13 +219,13 @@ export function noteText(data) {
     if (buf[0] !== 0x1f || buf[1] !== 0x8b) return ''
     const text = pbField(pbField(pbField(gunzipSync(buf), 2) ?? Buffer.alloc(0), 3) ?? Buffer.alloc(0), 2)
     // U+FFFC 是图片、附件的占位符。
-    return text ? text.toString('utf8').replace(/\uFFFC/g, '').replace(/\n{3,}/g, '\n\n').trim() : ''
+    return text ? text.toString('utf8').replace(/￼/g, '').replace(/\n{3,}/g, '\n\n').trim() : ''
   } catch { return '' }
 }
 
 const notesDbPath = base => join(base, 'Library', 'Group Containers', 'group.com.apple.notes', 'NoteStore.sqlite')
 
-/** 读备忘录。跳过“最近删除”和加锁的。读不了（没权限、系统不支持）就返回空。 */
+/** 读备忘录。跳过“最近删除”和加锁的。读不了（没权限、系统不支持）就返回空。数据库在本机，一次查询几十毫秒。 */
 function listNotes(base) {
   const sqlite = process.getBuiltinModule?.('node:sqlite')
   if (!sqlite?.DatabaseSync) return []
@@ -214,44 +255,45 @@ function listNotes(base) {
 
 /**
  * 建来源表。base、env 可注入，方便测试。
- * 每个来源：{ id, name, places(): string[], list(places?): 候选[] }
+ * 每个来源：{ id, name, places(): string[], count(): number, list(limit): Promise<候选[]> }
+ * count 只看文件信息，是个大概数；list 才读内容。
  */
 export function createSources({ base = home(), env = process.env } = {}) {
+  const vaults = () => obsidianVaults(base, env)
+  const inVault = file => vaults().some(v => file.startsWith(v + '/') || file.startsWith(v + '\\'))
+  const obsidianEntries = () => vaults().flatMap(p => walk(p, { skipRepos: false })) // 笔记库本身常是 git 仓库，不能按“代码仓库”跳过
+  const documentPlaces = () => { const vs = vaults(); return documentRoots(base).filter(d => !vs.includes(d)) }
+  // Obsidian 库如果放在文档里，归 Obsidian，不重复算。
+  const documentEntries = () => documentPlaces().flatMap(p => walk(p)).filter(e => !inVault(e.path))
   return [
     {
       id: 'notes', name: '备忘录',
       places: () => (process.platform === 'darwin' && existsSync(notesDbPath(base)) ? ['备忘录'] : []),
-      list() { return listNotes(base) },
+      count: () => listNotes(base).length,
+      list: async limit => listNotes(base).slice(0, limit),
     },
     {
       id: 'obsidian', name: 'Obsidian',
-      places: () => obsidianVaults(base, env),
-      // 笔记库本身常是 git 仓库，不能按“代码仓库”跳过。
-      list(places = this.places()) { return toCandidates(places.flatMap(p => walk(p, { skipRepos: false })), 'obsidian') },
+      places: vaults,
+      count: () => obsidianEntries().length,
+      list: limit => readCandidates(obsidianEntries(), 'obsidian', limit),
     },
     {
       id: 'documents', name: '文档和桌面',
-      places() {
-        // Obsidian 库如果放在文档里，归 Obsidian，不重复算。
-        const vaults = obsidianVaults(base, env)
-        return documentRoots(base).filter(d => !vaults.includes(d))
-      },
-      list(places = this.places()) {
-        const vaults = obsidianVaults(base, env)
-        const paths = places.flatMap(p => walk(p)).filter(f => !vaults.some(v => f.startsWith(v + '/') || f.startsWith(v + '\\')))
-        return toCandidates(paths, 'documents')
-      },
+      places: documentPlaces,
+      count: () => documentEntries().length,
+      list: limit => readCandidates(documentEntries(), 'documents', limit),
     },
   ]
 }
 
 /** 用户自己指定的文件夹。 */
-export function listFolder(dir) {
+export async function listFolder(dir, limit = MAX_FILES_PER_SOURCE) {
   if (existing([dir]).length === 0) throw new Error('找不到这个文件夹')
-  return toCandidates(walk(dir, { skipRepos: false }), 'folder')
+  return readCandidates(walk(dir, { skipRepos: false }), 'folder', limit)
 }
 
-/** 给界面看的来源清单：只列这台机器上真的有内容的。 */
+/** 给界面看的来源清单：只列这台机器上真的有内容的。只数文件，不读内容。 */
 export function detectSources(sources) {
   const out = []
   for (const s of sources) {
@@ -259,7 +301,7 @@ export function detectSources(sources) {
     try { places = s.places() } catch { /* 当作没有 */ }
     if (places.length === 0) continue
     let count = 0
-    try { count = s.list(places).length } catch { /* 当作 0 */ }
+    try { count = s.count() } catch { /* 当作 0 */ }
     if (count > 0) out.push({ id: s.id, name: s.name, places, count })
   }
   return out

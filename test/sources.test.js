@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { deflateRawSync, gzipSync } from 'node:zlib'
-import { createSources, detectSources, docxText, listFolder, noteText, readText, walk } from '../src/host/sources.js'
+import { createSources, detectSources, docxText, isDataless, listFolder, noteText, readCandidates, readText, walk } from '../src/host/sources.js'
 
 const LONG = '周末把旧电脑重装了一遍。本来只想清个缓存，结果越清越多，干脆全格了。'.repeat(4)
 const put = (path, text) => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, text) }
@@ -37,8 +37,8 @@ test('docx：取出正文，段落换行，实体还原；压缩和不压缩都�
 
 test('读文件：去掉 front matter；不存在或太大的文件返回空', () => {
   const dir = mkdtempSync(join(tmpdir(), 'sc-src-'))
-  put(join(dir, 'a.md'), '---\ntitle: x\ntags: [a]\n---\n正文在这里')
-  assert.equal(readText(join(dir, 'a.md')), '正文在这里')
+  put(join(dir, 'a.md'), '---\ntitle: x\ntags: [a]\n---\n' + LONG)
+  assert.equal(readText(join(dir, 'a.md')), LONG)
   assert.equal(readText(join(dir, '没有.md')), '')
 })
 
@@ -51,10 +51,10 @@ test('遍历：跳过隐藏目录、代码仓库、README 和不认识的扩展�
   put(join(dir, 'my-app', 'docs', 'design.md'), LONG)
   put(join(dir, '随笔', 'README.md'), LONG)
   put(join(dir, 'node_modules', 'x', 'a.md'), LONG)
-  assert.deepEqual(walk(dir).map(p => p.slice(dir.length + 1)), [join('随笔', '重装电脑.md')])
+  assert.deepEqual(walk(dir).map(e => e.path.slice(dir.length + 1)), [join('随笔', '重装电脑.md')])
 })
 
-test('来源：只列有内容的；Obsidian 库从它的配置文件里找，且不被文档来源重复计算', () => {
+test('来源：只列有内容的；Obsidian 库从它的配置文件里找，且不被文档来源重复计算', async () => {
   const base = mkdtempSync(join(tmpdir(), 'sc-home-'))
   const vault = join(base, 'Documents', '我的笔记')
   put(join(vault, '日记.md'), LONG)
@@ -66,7 +66,7 @@ test('来源：只列有内容的；Obsidian 库从它的配置文件里找，�
 
   const found = detectSources(createSources({ base, env: {} }))
   assert.deepEqual(found.map(s => [s.id, s.count]), [['obsidian', 1], ['documents', 1]])
-  const docs = createSources({ base, env: {} }).find(s => s.id === 'documents').list()
+  const docs = await createSources({ base, env: {} }).find(s => s.id === 'documents').list(10)
   assert.deepEqual(docs.map(c => c.title), ['周报'])
 })
 
@@ -75,11 +75,11 @@ test('什么都没有的机器：来源清单为空，不抛错', () => {
   assert.deepEqual(detectSources(createSources({ base, env: {} })), [])
 })
 
-test('自选文件夹：不存在时给出明确错误', () => {
-  assert.throws(() => listFolder(join(tmpdir(), 'sc-不存在-' + Date.now())), /找不到这个文件夹/)
+test('自选文件夹：不存在时给出明确错误', async () => {
+  await assert.rejects(() => listFolder(join(tmpdir(), 'sc-不存在-' + Date.now())), /找不到这个文件夹/)
   const dir = mkdtempSync(join(tmpdir(), 'sc-folder-'))
   put(join(dir, '想法.txt'), LONG)
-  assert.deepEqual(listFolder(dir).map(c => c.title), ['想法'])
+  assert.deepEqual((await listFolder(dir)).map(c => c.title), ['想法'])
 })
 
 test('备忘录：从 gzip 压缩的 protobuf 里取正文，去掉附件占位符；坏数据返回空', () => {
@@ -96,4 +96,29 @@ test('备忘录：从 gzip 压缩的 protobuf 里取正文，去掉附件占位�
   assert.equal(noteText(gzipSync(doc)), body.replace(/\uFFFC/g, ''))
   assert.equal(noteText(Buffer.from('不是 gzip')), '')
   assert.equal(noteText(gzipSync(Buffer.from([0xff, 0xff, 0xff]))), '')
+})
+
+test('没下载到本机的云盘占位文件不算候选', () => {
+  assert.equal(isDataless({ size: 4096, blocks: 0 }), true)
+  assert.equal(isDataless({ size: 4096, blocks: 8 }), false)
+  assert.equal(isDataless({ size: 0, blocks: 0 }), false)
+  assert.equal(isDataless({ size: 4096, blocks: undefined }), false, 'Windows 上没有 blocks，按在本机处理')
+})
+
+test('读内容：只读最近的若干篇，读够就停；时间用完也停', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sc-read-'))
+  const { utimesSync } = await import('node:fs')
+  for (let i = 1; i <= 6; i++) { const p = join(dir, `第${i}篇.md`); put(p, LONG + i); utimesSync(p, new Date(2026, 0, i), new Date(2026, 0, i)) }
+  const entries = walk(dir)
+  assert.equal(entries.length, 6)
+  assert.deepEqual((await readCandidates(entries, 'folder', 2)).map(c => c.title), ['第6篇', '第5篇'])
+  assert.deepEqual(await readCandidates(entries, 'folder', 10, -1), [], '时间上限已过就一篇都不读')
+})
+
+test('数篇数不读文件内容', () => {
+  const base = mkdtempSync(join(tmpdir(), 'sc-count-'))
+  put(join(base, 'Documents', '一篇.md'), LONG)
+  const docs = createSources({ base, env: {} }).find(s => s.id === 'documents')
+  assert.equal(docs.count(), 1)
+  assert.equal(typeof docs.count(), 'number')
 })

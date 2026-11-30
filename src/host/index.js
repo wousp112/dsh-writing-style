@@ -243,8 +243,10 @@ export function apply(ctx) {
     /** 列出候选。还是不调模型。已经在卡里的不重复列。 */
     async 'scan/start'({ sourceIds, folder, cardId }) {
       const picked = sources.filter(s => (Array.isArray(sourceIds) ? sourceIds : []).includes(s.id))
-      const groups = picked.map(s => s.list())
-      if (typeof folder === 'string' && folder.trim() !== '') groups.push(listFolder(folder.trim()))
+      // 各来源同时读，每个只读最近的若干篇，读内容是异步的，不卡住 Host。
+      const jobs = picked.map(s => s.list(SCAN_LIMIT))
+      if (typeof folder === 'string' && folder.trim() !== '') jobs.push(listFolder(folder.trim(), SCAN_LIMIT))
+      const groups = await Promise.all(jobs)
       const have = new Set(store.samples(store.resolveCardId(cardId)).map(s => s.text.slice(0, 200)))
       const seen = new Set()
       const fresh = groups.map(g => g.filter((r) => {
