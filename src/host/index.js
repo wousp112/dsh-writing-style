@@ -119,21 +119,35 @@ export function apply(ctx) {
     if (lowest === base.config?.reasoningEffort) return base
     try { return await llm.prepareCall({ ...route, reasoningEffort: lowest }, signal) } catch { return base }
   }
-  async function askModel(sessionId, system, text, signal, { fast = false } = {}) {
+  /** 一次辅助调用最长等多久。不跟着页面请求的信号走：桌面版里那个信号可能提前中断。 */
+  const ASK_TIMEOUT_MS = 120_000
+  async function askModel(sessionId, system, text, _signal, { fast = false } = {}) {
     const llm = ctx.get('llm')
     if (llm === undefined) throw new Error('DSH 的模型服务不可用')
     const route = await routeFor(sessionId)
-    // 这是辅助调用，不属于主会话的对话轮次，所以不带 sessionId。
-    const prepared = fast ? await prepareFast(llm, route, signal) : await llm.prepareCall(route, signal)
-    let out = ''
-    for await (const chunk of prepared.stream({
-      ...prepared.config, tools: [], system, signal,
-      messages: [{ role: 'user', content: [{ type: 'text', text }] }],
-    })) {
-      if (chunk.type === 'text-delta') out += chunk.text ?? ''
-      if (chunk.type === 'finish' && chunk.reason?.kind !== 'stop') throw new Error(`模型没有正常结束（${chunk.reason?.kind ?? '未知'}）`)
+    const run = async (useFast) => {
+      const signal = AbortSignal.timeout(useFast ? ASK_TIMEOUT_MS / 2 : ASK_TIMEOUT_MS)
+      // 这是辅助调用，不属于主会话的对话轮次，所以不带 sessionId。
+      const prepared = useFast ? await prepareFast(llm, route, signal) : await llm.prepareCall(route, signal)
+      let out = ''
+      for await (const chunk of prepared.stream({
+        ...prepared.config, tools: [], system, signal,
+        messages: [{ role: 'user', content: [{ type: 'text', text }] }],
+      })) {
+        if (chunk.type === 'text-delta') out += chunk.text ?? ''
+        if (chunk.type === 'finish' && chunk.reason?.kind !== 'stop') throw new Error(`模型没有正常结束（${chunk.reason?.kind ?? '未知'}）`)
+      }
+      return out
     }
-    return out
+    if (!fast) return run(false)
+    // 最低强度的调用不成功时，用默认配置再试一次；超时不重试，免得让人等两遍。
+    try { return await run(true) } catch (first) {
+      if (first?.name === 'TimeoutError' || first?.name === 'AbortError') throw new Error('模型太久没有回应')
+      try { return await run(false) } catch (second) {
+        const a = String(first?.message ?? first), b = String(second?.message ?? second)
+        throw new Error(a === b ? b : `${b}（最低强度时：${a}）`)
+      }
+    }
   }
 
   // ---- 路由 ----

@@ -363,13 +363,14 @@ function AutoFind({ cardId, onDone, onCancel, onManual }) {
   const [showRest, setShowRest] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
+  const [reason, setReason] = useState('')
   const runId = useRef(0)
   const peek = usePeek()
   const BATCH = 15
   useEffect(() => {
     const mine = ++runId.current
     const alive = () => runId.current === mine
-    setStep('working'); setError(null); setShowRest(false); setProgress({ done: 0, total: 0 })
+    setStep('working'); setError(null); setReason(''); setShowRest(false); setProgress({ done: 0, total: 0 })
     ;(async () => {
       let data
       try { data = await api('scan/start', { cardId, round }) } catch (e) { if (alive()) { setError(e.message); setStep('failed') } return }
@@ -378,21 +379,24 @@ function AutoFind({ cardId, onDone, onCancel, onManual }) {
       const items = data.candidates.map(c => ({ ...c, recommend: false, score: 0, why: '', short: false, keep: false }))
       setProgress({ done: 0, total: items.length })
       let failed = 0, done = 0
-      // 各批同时发，谁先回来谁先算进度。
       const batches = []
       for (let i = 0; i < items.length; i += BATCH) batches.push(items.slice(i, i + BATCH).map(c => c.id))
-      await Promise.all(batches.map(async (ids) => {
+      let why = ''
+      const judge = async (ids) => {
         try {
           const { results } = await api('scan/judge', { scanId: data.scanId, ids })
           for (const r of results) { const it = items.find(c => c.id === r.id); if (it) Object.assign(it, { recommend: r.recommend, score: r.score ?? 3, why: r.why }) }
-        } catch { failed += ids.length }
+        } catch (e) { failed += ids.length; why ||= String(e?.message ?? e) }
         done += ids.length
         if (alive()) setProgress({ done, total: items.length })
-      }))
+      }
+      // 最多同时 4 批，谁先回来谁先算进度。
+      const queue = [...batches]
+      await Promise.all(Array.from({ length: 4 }, async () => { while (queue.length > 0) await judge(queue.shift()) }))
       if (!alive()) return
       if (failed === items.length) {
         // 模型用不了：把最近的一批列出来，都不勾，由用户自己定。
-        setError('没能自动挑选，请自己勾选')
+        setError('没能自动挑选，请自己勾选'); setReason(why)
         items.slice(0, SHORTLIST).forEach((c) => { c.short = true })
       } else {
         const picked = shortlist(items, SHORTLIST)
@@ -445,6 +449,7 @@ function AutoFind({ cardId, onDone, onCancel, onManual }) {
         h('button', { type: 'button', className: 'sc-link', onClick: () => setKeep(c => c.short || (showRest && !c.short)) }, '全选'),
         h('button', { type: 'button', className: 'sc-link', onClick: () => setKeep(() => false) }, '全不选'))),
     error && h('span', { className: 'sc-error' }, error),
+    error && reason && h('span', { className: 'sc-sub' }, reason),
     h('div', { className: 'sc-list sc-scroll', onScroll: peek.hide },
       main.map(row),
       rest.length > 0 && h('button', { type: 'button', className: 'sc-link sc-rest', 'aria-expanded': showRest, onClick: () => setShowRest(!showRest) }, showRest ? '收起' : `其余 ${rest.length} 篇`),
