@@ -112,7 +112,7 @@ test('读内容：只读最近的若干篇，读够就停；时间用完也停',
   const entries = walk(dir)
   assert.equal(entries.length, 6)
   assert.deepEqual((await readCandidates(entries, 'folder', 2)).map(c => c.title), ['第6篇', '第5篇'])
-  assert.deepEqual(await readCandidates(entries, 'folder', 10, -1), [], '时间上限已过就一篇都不读')
+  assert.deepEqual(await readCandidates(entries, 'folder', 10, { budgetMs: -1 }), [], '时间上限已过就一篇都不读')
 })
 
 test('数篇数不读文件内容', () => {

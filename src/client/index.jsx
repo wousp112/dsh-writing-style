@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import css from './style.css'
 import { localize, tr } from './i18n.js'
+import { shortlist } from '../shared/pick.js'
 
 export const name = 'style-card-client'
 export const inject = ['slots']
@@ -331,34 +332,35 @@ function usePeek() {
   return { node, hide, on }
 }
 
-/** 自动查找：本机找候选 → 用户勾来源 → 模型挑 → 用户定。每一步都在同一处，不跳走。 */
+/** 短名单最多几篇。写稿时一次能读进去的样本大约就是这个量。 */
+const SHORTLIST = 18
+
+/**
+ * 自动查找：点了就开始。机器从各处分散取一批，模型挑出最像本人写的十几篇并预选好，
+ * 用户只在这份短名单上划掉不要的。不让人选来源，也不让人从几百篇里挑。
+ */
 function AutoFind({ cardId, onDone, onCancel, onManual }) {
-  const [step, setStep] = useState('loading') // loading | failed | sources | judging | results
-  const [sources, setSources] = useState([])
-  const [chosen, setChosen] = useState({})
-  const [folder, setFolder] = useState(null) // null 表示没展开输入框
-  const [scan, setScan] = useState(null) // { scanId, items: [{ id, title, source, snippet, recommend, why, keep }] }
+  const [step, setStep] = useState('working') // working | results | empty | failed
+  const [scan, setScan] = useState(null) // { scanId, items: [{ id, title, source, snippet, recommend, score, why, short, keep }] }
   const [progress, setProgress] = useState({ done: 0, total: 0 })
+  const [round, setRound] = useState(0)
+  const [showRest, setShowRest] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
-  const cancelled = useRef(false)
+  const runId = useRef(0)
   const peek = usePeek()
-  useEffect(() => {
-    api('scan/sources').then((d) => {
-      setSources(d.sources)
-      setChosen(Object.fromEntries(d.sources.map(x => [x.id, true])))
-      setStep('sources')
-    }).catch((e) => { setError(e.message); setStep('failed') })
-    return () => { cancelled.current = true }
-  }, [])
   const BATCH = 15
-  const start = async () => {
-    setError(null); setBusy(true)
-    try {
-      const data = await api('scan/start', { cardId, sourceIds: sources.filter(x => chosen[x.id]).map(x => x.id), folder: folder ?? '' })
-      if (data.candidates.length === 0) { setError('这些地方没有找到合适的文字'); setBusy(false); return }
-      const items = data.candidates.map(c => ({ ...c, recommend: false, why: '', keep: false }))
-      setProgress({ done: 0, total: items.length }); setStep('judging')
+  useEffect(() => {
+    const mine = ++runId.current
+    const alive = () => runId.current === mine
+    setStep('working'); setError(null); setShowRest(false); setProgress({ done: 0, total: 0 })
+    ;(async () => {
+      let data
+      try { data = await api('scan/start', { cardId, round }) } catch (e) { if (alive()) { setError(e.message); setStep('failed') } return }
+      if (!alive()) return
+      if (data.candidates.length === 0) { setStep('empty'); return }
+      const items = data.candidates.map(c => ({ ...c, recommend: false, score: 0, why: '', short: false, keep: false }))
+      setProgress({ done: 0, total: items.length })
       let failed = 0, done = 0
       // 各批同时发，谁先回来谁先算进度。
       const batches = []
@@ -366,79 +368,74 @@ function AutoFind({ cardId, onDone, onCancel, onManual }) {
       await Promise.all(batches.map(async (ids) => {
         try {
           const { results } = await api('scan/judge', { scanId: data.scanId, ids })
-          for (const r of results) { const it = items.find(c => c.id === r.id); if (it) { it.recommend = r.recommend; it.why = r.why; it.keep = r.recommend } }
+          for (const r of results) { const it = items.find(c => c.id === r.id); if (it) Object.assign(it, { recommend: r.recommend, score: r.score ?? 3, why: r.why }) }
         } catch { failed += ids.length }
         done += ids.length
-        if (!cancelled.current) setProgress({ done, total: items.length })
+        if (alive()) setProgress({ done, total: items.length })
       }))
-      if (cancelled.current) return
-      if (failed === items.length) setError('没能自动挑选，请自己勾选')
-      // 推荐的排前面，各自保持从新到旧。
-      setScan({ scanId: data.scanId, items: [...items.filter(c => c.recommend), ...items.filter(c => !c.recommend)] })
+      if (!alive()) return
+      if (failed === items.length) {
+        // 模型用不了：把最近的一批列出来，都不勾，由用户自己定。
+        setError('没能自动挑选，请自己勾选')
+        items.slice(0, SHORTLIST).forEach((c) => { c.short = true })
+      } else {
+        const picked = shortlist(items, SHORTLIST)
+        for (const c of items) { c.short = picked.has(c.id); c.keep = c.short }
+      }
+      setScan({ scanId: data.scanId, items, more: data.more === true })
       setStep('results')
-    } catch (e) { setError(e.message) }
-    setBusy(false)
-  }
+    })()
+    return () => { runId.current++ }
+  }, [round])
   const commit = async () => {
     setBusy(true); setError(null)
     try { const { added } = await api('scan/import', { scanId: scan.scanId, cardId, ids: scan.items.filter(c => c.keep).map(c => c.id) }); onDone(added) } catch (e) { setError(e.message); setBusy(false) }
   }
   const setKeep = fn => setScan({ ...scan, items: scan.items.map(c => ({ ...c, keep: fn(c) })) })
 
-  if (step === 'loading') return h('p', { className: 'sc-sub' }, '正在查找…')
-  if (step === 'judging') {
+  if (step === 'working') {
     return h('div', { className: 'sc-import' },
-      h('p', { className: 'sc-progress' }, `正在挑选 ${progress.done} / ${progress.total}`),
+      h('p', { className: 'sc-progress' }, progress.total === 0 ? '正在查找…' : `正在挑选 ${progress.done} / ${progress.total}`),
       h('div', { className: 'sc-bar' }, h('span', { style: { width: `${progress.total ? Math.round(progress.done / progress.total * 100) : 0}%` } })),
       h('div', { className: 'sc-row' }, h('button', { type: 'button', className: 'sc-btn', onClick: onCancel }, '取消')))
   }
-  if (step === 'results') {
-    const kept = scan.items.filter(c => c.keep).length
-    const good = scan.items.filter(c => c.recommend).length
+  if (step === 'failed' || step === 'empty') {
+    // 没读到（比如插件刚更新还没重启），或这台机器上确实没有：说清原因，给出另一条路。
     return h('div', { className: 'sc-import' },
-      h('div', { className: 'sc-row sc-row-between' },
-        h('p', { className: 'sc-sub' }, good > 0 ? `${scan.items.length} 篇里有 ${good} 篇像你写的，已选中` : error ? '' : `找到 ${scan.items.length} 篇，请自己勾选`),
-        h('div', { className: 'sc-row' },
-          h('button', { type: 'button', className: 'sc-link', onClick: () => setKeep(() => true) }, '全选'),
-          h('button', { type: 'button', className: 'sc-link', onClick: () => setKeep(() => false) }, '全不选'))),
-      error && h('span', { className: 'sc-error' }, error),
-      h('div', { className: 'sc-list sc-scroll', onScroll: peek.hide }, scan.items.map(item => h('label', {
-        key: item.id, className: 'sc-check',
-        ...peek.on(item.preview ?? item.snippet, [
-          item.chars > (item.preview ?? '').length ? `共 ${item.chars} 字，这里显示开头` : `共 ${item.chars} 字`,
-          h('span', { key: 'p' }, item.path.split(/[\\/]/).slice(-2).join(' / '))]),
-      },
-        h('input', { type: 'checkbox', checked: item.keep, onChange: e => setKeep(c => (c.id === item.id ? e.target.checked : c.keep)) }),
-        h('span', { className: 'sc-check-body' },
-          h('span', { className: 'sc-cand-title' }, item.title, h('span', { className: 'sc-count' }, item.source), !item.recommend && item.why && h('span', { className: 'sc-count' }, item.why)),
-          h('span', { className: 'sc-text sc-clamp sc-clamp-3' }, item.snippet.replace(/\s+/g, ' ')))))),
-      peek.node,
+      step === 'failed' ? h('span', { className: 'sc-error' }, error) : h('p', { className: 'sc-sub' }, '没有找到你写过的文字'),
       h('div', { className: 'sc-row' },
-        h('button', { type: 'button', className: 'sc-btn sc-btn-primary', disabled: busy || kept === 0, onClick: commit }, `导入 ${kept} 篇`),
-        h('button', { type: 'button', className: 'sc-btn', disabled: busy, onClick: onCancel }, '取消')))
+        h('button', { type: 'button', className: 'sc-btn sc-btn-primary', onClick: onManual }, '手动导入'),
+        h('button', { type: 'button', className: 'sc-btn', onClick: onCancel }, '返回')))
   }
-  // 来源都没读到（比如插件刚更新还没重启）：只说原因，不假装是“没找到”。
-  if (step === 'failed') {
-    return h('div', { className: 'sc-import' },
-      h('span', { className: 'sc-error' }, error),
-      h('div', { className: 'sc-row' }, h('button', { type: 'button', className: 'sc-btn', onClick: onCancel }, '返回')))
-  }
-  // sources
-  const any = sources.some(x => chosen[x.id]) || (folder ?? '').trim() !== ''
+  const main = scan.items.filter(c => c.short)
+  const rest = scan.items.filter(c => !c.short)
+  const kept = scan.items.filter(c => c.keep).length
+  const row = item => h('label', {
+    key: item.id, className: 'sc-check',
+    ...peek.on(item.preview ?? item.snippet, [
+      item.chars > (item.preview ?? '').length ? `共 ${item.chars} 字，这里显示开头` : `共 ${item.chars} 字`,
+      h('span', { key: 'p' }, item.path.split(/[\\/]/).slice(-2).join(' / '))]),
+  },
+    h('input', { type: 'checkbox', checked: item.keep, onChange: e => setKeep(c => (c.id === item.id ? e.target.checked : c.keep)) }),
+    h('span', { className: 'sc-check-body' },
+      h('span', { className: 'sc-cand-title' }, item.title, h('span', { className: 'sc-count' }, item.source), !item.recommend && item.why && h('span', { className: 'sc-count' }, item.why)),
+      h('span', { className: 'sc-text sc-clamp sc-clamp-3' }, item.snippet.replace(/\s+/g, ' '))))
   return h('div', { className: 'sc-import' },
-    sources.length === 0
-      ? h('p', { className: 'sc-sub' }, '没有在常见位置找到文字。可以指定一个文件夹，或手动导入')
-      : h('div', { className: 'sc-list' }, sources.map(x => h('label', { key: x.id, className: 'sc-check', title: x.places.join('\n') },
-        h('input', { type: 'checkbox', checked: chosen[x.id] === true, onChange: e => setChosen({ ...chosen, [x.id]: e.target.checked }) }),
-        h('span', { className: 'sc-cand-title' }, x.name, h('span', { className: 'sc-count' }, `${x.count} 篇`))))),
-    folder === null
-      ? h('button', { type: 'button', className: 'sc-link', onClick: () => setFolder('') }, '其他文件夹')
-      : h('input', { className: 'sc-input', autoFocus: true, placeholder: '文件夹的完整路径', value: folder, onChange: e => setFolder(e.target.value) }),
+    h('div', { className: 'sc-row sc-row-between' },
+      h('p', { className: 'sc-sub' }, error ? '' : main.length > 0 ? `看了 ${scan.items.length} 篇，挑出 ${main.length} 篇` : `看了 ${scan.items.length} 篇，没有挑出像你写的`),
+      h('div', { className: 'sc-row' },
+        scan.more && h('button', { type: 'button', className: 'sc-link', disabled: busy, onClick: () => setRound(round + 1) }, '换一批'),
+        h('button', { type: 'button', className: 'sc-link', onClick: () => setKeep(c => c.short || (showRest && !c.short)) }, '全选'),
+        h('button', { type: 'button', className: 'sc-link', onClick: () => setKeep(() => false) }, '全不选'))),
     error && h('span', { className: 'sc-error' }, error),
-    h('p', { className: 'sc-sub' }, '只在本机读取。挑选时会把每篇的开头发给你当前的模型'),
+    h('div', { className: 'sc-list sc-scroll', onScroll: peek.hide },
+      main.map(row),
+      rest.length > 0 && h('button', { type: 'button', className: 'sc-link sc-rest', 'aria-expanded': showRest, onClick: () => setShowRest(!showRest) }, showRest ? '收起' : `其余 ${rest.length} 篇`),
+      showRest && rest.map(row)),
+    peek.node,
     h('div', { className: 'sc-row' },
-      h('button', { type: 'button', className: 'sc-btn sc-btn-primary', disabled: busy || !any, onClick: start }, busy ? '正在查找…' : '开始'),
-      h('button', { type: 'button', className: 'sc-btn', disabled: busy, onClick: sources.length === 0 ? onManual : onCancel }, sources.length === 0 ? '手动导入' : '取消')))
+      h('button', { type: 'button', className: 'sc-btn sc-btn-primary', disabled: busy || kept === 0, onClick: commit }, `导入 ${kept} 篇`),
+      h('button', { type: 'button', className: 'sc-btn', disabled: busy, onClick: onCancel }, '取消')))
 }
 
 function CardSettings({ card, canDelete, run, onClose, onDeleted }) {

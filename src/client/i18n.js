@@ -81,6 +81,8 @@ const EXACT = {
   '这些地方没有找到合适的文字': 'Nothing suitable found there',
   '没能自动挑选，请自己勾选': 'Could not pick automatically. Tick the ones you want',
   '插件刚更新，重启 DeepSeek Harness 后生效': 'The plugin was just updated. Restart DeepSeek Harness to finish',
+  '换一批': 'Another batch',
+  '没有找到你写过的文字': 'Nothing you wrote was found',
   '全选': 'All',
   '全不选': 'None',
   // Host 给的固定名字
@@ -93,7 +95,9 @@ const EXACT = {
 /** 带数字或名字的文案。 */
 const PATTERNS = [
   [/^(\d+) 篇里有 (\d+) 篇像你写的，已选中$/, (m) => `${m[2]} of ${m[1]} read like you and are selected`],
-  [/^找到 (\d+) 篇，请自己勾选$/, (m) => `Found ${m[1]}. Tick the ones you want`],
+  [/^看了 (\d+) 篇，挑出 (\d+) 篇$/, (m) => `Looked at ${m[1]}, picked ${m[2]}`],
+  [/^看了 (\d+) 篇，没有挑出像你写的$/, (m) => `Looked at ${m[1]}, none read like you`],
+  [/^其余 (\d+) 篇$/, (m) => `${m[1]} more`],
   [/^正在挑选 (\d+) \/ (\d+)$/, (m) => `Picking ${m[1]} / ${m[2]}`],
   [/^(\d+) 篇$/, (m) => `${m[1]} found`],
   [/^导入 (\d+) [篇段]$/, (m) => `Import ${m[1]}`],

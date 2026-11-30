@@ -16,15 +16,16 @@ To make it learn faster, open "Style Card" in the sidebar and click "Find automa
 
 ### Find automatically
 
-It looks for things you wrote on this machine, picks the ones that read like you, and imports only what you confirm.
+One click and it goes looking. A few seconds later you get a short list that is already selected; you only untick what you do not want.
 
-- Finding files costs nothing: the plugin itself looks in Documents, Desktop, your Obsidian vaults and Apple Notes, reading `.md`, `.txt` and Word files. Code repositories, templates and readme files are skipped.
-- Picking is one model call: the opening of each piece goes to the model you already use, at its lowest reasoning effort.
-- You decide: pieces that read like you are pre-selected, the rest are listed after them with a reason. Hover a row to read more of it.
+- Finding files costs nothing: the plugin itself looks in Documents, Desktop, your Obsidian vaults and Apple Notes, reading `.md`, `.txt` and Word files. Code repositories, templates, readme files, and cloud files not yet downloaded to this machine are skipped.
+- It narrows things down for you: it takes a spread of old and new pieces from every place (up to 120), and sends the opening of each to the model you already use, at its lowest reasoning effort.
+- You look at a dozen or so: up to 18 pieces that read most like you are pre-selected, drawn from every source. Hover a row to read more of it. The rest are folded into one line you can expand.
+- Not happy with the set? Click "Another batch".
 
 ![Picked results](docs/images/en-find-results.png)
 
-If nothing suitable is found, point it at a folder or click "Import manually" and paste.
+If nothing suitable is found, click "Import manually" and paste.
 
 ## What it does
 

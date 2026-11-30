@@ -2,7 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  TRIGGER_GUIDE, cardDirectory, extractPrompt, denoisePrompt, parseJson, pickEdits, pickSamples, renderLoadResult, renderRules,
+  TRIGGER_GUIDE, cardDirectory, extractPrompt, denoisePrompt, parseJson, pickEdits, pickPrompt, pickSamples, renderLoadResult, renderRules,
 } from '../src/host/prompts.js'
 
 const card = (over = {}) => ({ id: 'default', name: '我的语言风格', whenToUse: '写帖子', notFor: '代码', activeRules: 1, samples: 2, isDefault: true, ...over })
@@ -73,4 +73,11 @@ test('从模型输出里取 JSON：容忍前后废话和代码围栏', () => {
   assert.deepEqual(parseJson('[{"n":1,"label":"self"}] 以上'), [{ n: 1, label: 'self' }])
   assert.equal(parseJson('没有 JSON'), null)
   assert.equal(parseJson('{坏的'), null)
+})
+
+test('挑选提示词：要求判断像不像本人写的，并打 1–5 分', () => {
+  const text = pickPrompt([{ title: '周报', snippet: '这周做了三件事' }, { title: '转载', snippet: '来源：某某日报' }])
+  assert.match(text, /【1】标题：周报\n这周做了三件事/)
+  assert.match(text, /"score": 1 到 5/)
+  assert.match(text, /只有明显不是本人原创表达时才判 false/)
 })

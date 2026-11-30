@@ -10,6 +10,7 @@ import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, extname, join } from 'node:path'
 import { gunzipSync, inflateRawSync } from 'node:zlib'
+import { spread } from '../shared/pick.js'
 
 const TEXT_EXT = new Set(['.md', '.markdown', '.txt', '.docx'])
 /** 太短学不到写法，太长多半不是随手写的东西。按字符数。 */
@@ -136,13 +137,14 @@ export function walk(root, { skipRepos = true } = {}) {
 }
 
 /**
- * 从最近改过的开始读内容，凑够 limit 篇或超过时间上限就停。
- * 异步读，一篇一篇来，不卡住 Host。
+ * 新旧分散地挑一批文件读内容，凑够 limit 篇或超过时间上限就停。
+ * 多挑一倍再读，因为有些读出来太短或太长会被筛掉。异步读，一篇一篇来，不卡住 Host。
+ * round 用来换一批。
  */
-export async function readCandidates(entries, sourceId, limit, budgetMs = READ_BUDGET_MS) {
+export async function readCandidates(entries, sourceId, limit, { budgetMs = READ_BUDGET_MS, round = 0 } = {}) {
   const deadline = Date.now() + budgetMs
   const rows = []
-  for (const entry of [...entries].sort((a, b) => b.mtime - a.mtime)) {
+  for (const entry of spread([...entries].sort((a, b) => b.mtime - a.mtime), limit * 2, round)) {
     if (rows.length >= limit || Date.now() > deadline) break
     let text = ''
     try { text = decode(entry.path, await readFile(entry.path)) } catch { /* 读不了的跳过 */ }
@@ -255,7 +257,7 @@ function listNotes(base) {
 
 /**
  * 建来源表。base、env 可注入，方便测试。
- * 每个来源：{ id, name, places(): string[], count(): number, list(limit): Promise<候选[]> }
+ * 每个来源：{ id, name, places(): string[], count(): number, list(limit, round): Promise<候选[]> }
  * count 只看文件信息，是个大概数；list 才读内容。
  */
 export function createSources({ base = home(), env = process.env } = {}) {
@@ -270,19 +272,19 @@ export function createSources({ base = home(), env = process.env } = {}) {
       id: 'notes', name: '备忘录',
       places: () => (process.platform === 'darwin' && existsSync(notesDbPath(base)) ? ['备忘录'] : []),
       count: () => listNotes(base).length,
-      list: async limit => listNotes(base).slice(0, limit),
+      list: async (limit, round = 0) => spread(listNotes(base), limit, round),
     },
     {
       id: 'obsidian', name: 'Obsidian',
       places: vaults,
       count: () => obsidianEntries().length,
-      list: limit => readCandidates(obsidianEntries(), 'obsidian', limit),
+      list: (limit, round = 0) => readCandidates(obsidianEntries(), 'obsidian', limit, { round }),
     },
     {
       id: 'documents', name: '文档和桌面',
       places: documentPlaces,
       count: () => documentEntries().length,
-      list: limit => readCandidates(documentEntries(), 'documents', limit),
+      list: (limit, round = 0) => readCandidates(documentEntries(), 'documents', limit, { round }),
     },
   ]
 }

@@ -230,7 +230,8 @@ export function apply(ctx) {
   const sources = createSources()
   /** 一次查找的候选，只放内存。键是 scanId。 */
   const scans = new Map()
-  const SCAN_LIMIT = 60
+  /** 一次交给模型看的篇数。各来源、新旧分散着取。 */
+  const SCAN_LIMIT = 120
   const SNIPPET_CHARS = 400
   /** 给界面悬停预览用的长度。只在本机显示，不发给模型。 */
   const PREVIEW_CHARS = 1200
@@ -241,10 +242,16 @@ export function apply(ctx) {
       return { sources: detectSources(sources) }
     },
     /** 列出候选。还是不调模型。已经在卡里的不重复列。 */
-    async 'scan/start'({ sourceIds, folder, cardId }) {
-      const picked = sources.filter(s => (Array.isArray(sourceIds) ? sourceIds : []).includes(s.id))
-      // 各来源同时读，每个只读最近的若干篇，读内容是异步的，不卡住 Host。
-      const jobs = picked.map(s => s.list(SCAN_LIMIT))
+    async 'scan/start'({ sourceIds, folder, cardId, round }) {
+      // 默认看这台机器上探测到的全部来源；sourceIds 只在调用方想缩小范围时用。
+      const wanted = Array.isArray(sourceIds) ? sourceIds : null
+      const picked = sources.filter((s) => {
+        if (wanted !== null) return wanted.includes(s.id)
+        try { return s.places().length > 0 } catch { return false }
+      })
+      const turn = Number.isInteger(round) && round > 0 ? round : 0
+      // 各来源同时读，新旧分散着取，读内容是异步的，不卡住 Host。
+      const jobs = picked.map(s => s.list(SCAN_LIMIT, turn))
       if (typeof folder === 'string' && folder.trim() !== '') jobs.push(listFolder(folder.trim(), SCAN_LIMIT))
       const groups = await Promise.all(jobs)
       const have = new Set(store.samples(store.resolveCardId(cardId)).map(s => s.text.slice(0, 200)))
@@ -261,7 +268,10 @@ export function apply(ctx) {
       const candidates = rows.map((r, i) => ({ id: `c${i}`, title: r.title, source: names[r.source] ?? '文件夹', path: r.path, snippet: r.text.slice(0, SNIPPET_CHARS), text: r.text }))
       scans.clear() // 同一时间只保留一次查找
       scans.set(scanId, candidates)
-      return { scanId, candidates: candidates.map(({ text, ...rest }) => ({ ...rest, preview: text.slice(0, PREVIEW_CHARS), chars: text.length })) }
+      // 还有没看过的：找到的总数比这次看的多。界面据此决定要不要给「换一批」。
+      let found = 0
+      for (const s of picked) { try { found += s.count() } catch { /* 当作 0 */ } }
+      return { scanId, more: found > candidates.length, candidates: candidates.map(({ text, ...rest }) => ({ ...rest, preview: text.slice(0, PREVIEW_CHARS), chars: text.length })) }
     },
     /** 让模型判断一批候选像不像用户本人写的。只发每篇的开头。 */
     async 'scan/judge'({ scanId, ids, sessionId }, signal) {
@@ -272,7 +282,8 @@ export function apply(ctx) {
       const raw = await askModel(sessionId, PICK_SYSTEM, pickPrompt(batch), signal, { fast: true })
       const parsed = parseJson(raw)
       const byN = new Map((Array.isArray(parsed) ? parsed : []).map(x => [Number(x?.n), x]))
-      return { results: batch.map((c, i) => ({ id: c.id, recommend: byN.get(i + 1)?.recommend === true, why: String(byN.get(i + 1)?.why ?? '') })) }
+      const score = (x) => { const n = Math.round(Number(x)); return n >= 1 && n <= 5 ? n : 3 }
+      return { results: batch.map((c, i) => ({ id: c.id, recommend: byN.get(i + 1)?.recommend === true, score: score(byN.get(i + 1)?.score), why: String(byN.get(i + 1)?.why ?? '') })) }
     },
     /** 把用户勾选的候选写进卡。 */
     async 'scan/import'({ scanId, ids, cardId }) {

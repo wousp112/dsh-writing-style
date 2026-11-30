@@ -163,3 +163,4 @@
 .sc-peek-foot { display: flex; justify-content: space-between; gap: 16px; color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 16px; }
 .sc-peek-foot span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sc-quiet:focus-within { opacity: 1; }
+.sc-rest { padding: 12px 0; border-top: 0.5px solid var(--dsw-alias-border-l2); align-self: stretch; text-align: left; }
