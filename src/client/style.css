@@ -23,6 +23,9 @@
 /* ---- 通用 ---- */
 .sc-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .sc-row-between { justify-content: space-between; width: 100%; }
+.sc-row-end { justify-content: flex-end; width: 100%; }
+/* 页面里的按钮靠左排，主按钮在最前。 */
+.sc-row-lead { flex-direction: row-reverse; justify-content: flex-end; }
 .sc-grow { flex: 1; }
 .sc-btn {
   height: 28px; padding: 0 12px; border: 0.5px solid var(--dsw-alias-border-l4); border-radius: var(--dsw-radius-sm);
@@ -131,6 +134,18 @@
 .sc-rule-off .sc-rule-title { text-decoration: line-through; color: var(--dsw-alias-label-tertiary); }
 .sc-pair { display: flex; flex-wrap: wrap; gap: 4px 8px; margin: 0; color: var(--dsw-alias-label-secondary); font-size: 13px; line-height: 20px; white-space: pre-wrap; word-break: break-word; }
 .sc-pair s { color: var(--dsw-alias-label-tertiary); }
+/* 整段重写时原句很长：各留四行，悬停看全。 */
+.sc-pair s, .sc-pair > span:not([aria-hidden]) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+/* 学到的写法：一处改动一组，上面是改前改后，下面是从这一处学到的几条，各带一个勾。 */
+.sc-group { display: flex; flex-direction: column; gap: 8px; padding: 12px 0; border-top: 0.5px solid var(--dsw-alias-border-l2); }
+.sc-list > .sc-group:first-child { border-top: none; padding-top: 4px; }
+.sc-pick { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+.sc-pick input { flex: none; margin: 4px 0 0; cursor: pointer; }
+.sc-pick-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.sc-pick-off .sc-rule-title { color: var(--dsw-alias-label-tertiary); }
+.sc-added::before { content: '+ '; color: var(--dsw-alias-label-tertiary); }
+.sc-times { margin-left: 8px; color: var(--dsw-alias-label-tertiary); font-size: 12px; }
+.sc-float .sc-list { max-height: min(50vh, 420px); overflow-y: auto; }
 .sc-pair > span[aria-hidden] { color: var(--dsw-alias-label-tertiary); }
 .sc-conflict { display: flex; flex-direction: column; gap: 4px; padding: 8px 12px; border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 16px; }
 .sc-conflict-old { color: var(--dsw-alias-label-tertiary); text-decoration: line-through; }

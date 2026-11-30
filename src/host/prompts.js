@@ -1,4 +1,5 @@
 // 给模型看的文本：触发指引、卡目录、工具返回、抽规则和去噪的提示词。
+import { normalizeId } from '../shared/changes.js'
 
 /** 固定不变的触发指引。文本永不随卡变化，不破坏系统提示缓存。 */
 export const TRIGGER_GUIDE = `# 语言风格卡
@@ -49,7 +50,7 @@ export function pickSamples(samples, task, budget) {
 
 export function renderRules(rules) {
   return rules.filter(r => r.status === 'active')
-    .map(r => `[${r.id}] ${r.rule}\n  改前：${r.before}\n  改后：${r.after}`).join('\n\n')
+    .map(r => [`[${r.id}] ${r.rule}`, r.before ? `  改前：${r.before}` : '', r.after ? `  改后：${r.after}` : '', !r.before && !r.after && r.evidence ? `  依据：${r.evidence}` : ''].filter(Boolean).join('\n')).join('\n\n')
 }
 
 /** 历史改稿对：从最近的往回取，取到字符预算为止，再按时间正序给出。 */
@@ -79,41 +80,154 @@ export function renderLoadResult(card, rules, samples, pickedSamples, pickedEdit
     parts.push(`<用户改过的稿 最近${pickedEdits.length}次>\n${pickedEdits.map((e, i) => `<改稿 ${i + 1}>\n<AI初稿>\n${e.draft}\n</AI初稿>\n<用户终稿>\n${e.final}\n</用户终稿>\n</改稿>`).join('\n')}\n</用户改过的稿>`)
   }
   if (active.length === 0 && pickedSamples.length === 0 && pickedEdits.length === 0) parts.push('这张卡还是空的，按你平常的方式写。')
-  parts.push('写作要求：照规则、样本和用户终稿的写法写；互相冲突时以规则为准。\n输出格式：把成稿单独放进一个 ``` 代码块，代码块里只放成稿本身，不加标题和说明。代码块前面不要开场白。确实有要用户确认的事，才在代码块后面写，越短越好。')
+  parts.push('写作要求：照规则、样本和用户终稿的写法写；互相冲突时以规则为准。规则里引的原话只是例子，学的是那种写法，不要照抄那句话。\n输出格式：把成稿单独放进一个 ``` 代码块，代码块里只放成稿本身，不加标题和说明。代码块前面不要开场白。确实有要用户确认的事，才在代码块后面写，越短越好。')
   return parts.join('\n\n')
 }
 
 export const EXTRACT_SYSTEM = '你是写作风格分析器。只输出 JSON，不要输出任何别的文字。'
-export function extractPrompt(rulesText, draft, final, comments = []) {
+
+/** 已有的写法，只给编号和一句话：用来判断重复和冲突。待确认的也算，免得同一条反复冒出来。 */
+export function renderKnown(rules, pending = []) {
+  return [
+    ...rules.filter(r => r.status === 'active').map(r => `[${r.id}] ${r.rule}`),
+    ...pending.map(p => `[${p.id}] ${p.rule}（待确认）`),
+  ].join('\n')
+}
+
+const COUNT_ROWS = [['exclamations', '感叹号'], ['questions', '问号'], ['emoji', '表情'], ['listItems', '列表项'], ['quotes', '引号'], ['bold', '加粗'], ['hashtags', '话题标签']]
+/**
+ * 两稿的排版和标点对比，只列差别明显的。
+ * 篇幅和句子数不给：一次改稿说明不了以后都写多长，句子数的变化多半来自删改，模型会据此编出错的写法。
+ */
+export function renderStats({ draft, final }) {
+  const rows = []
+  if (Math.abs(draft.sentencesPerLine - final.sentencesPerLine) >= 0.5) rows.push(`平均一行写几句：初稿 ${draft.sentencesPerLine}，终稿 ${final.sentencesPerLine}`)
+  const share = s => (s.lines === 0 ? 0 : s.linesEndingWithPunct / s.lines)
+  if (Math.abs(share(draft) - share(final)) >= 0.4) rows.push(`行末带句号、问号、叹号的行：初稿 ${draft.lines} 行里有 ${draft.linesEndingWithPunct} 行，终稿 ${final.lines} 行里有 ${final.linesEndingWithPunct} 行`)
+  for (const [k, label] of COUNT_ROWS) if (draft[k] !== final[k]) rows.push(`${label}：初稿 ${draft[k]} 个，终稿 ${final[k]} 个`)
+  return rows.join('\n')
+}
+
+const RULE_STYLE = `每条写法（rule）怎么写：
+- 换一个题目还用得上。不能带这篇稿子的题材、产品名、人名、事件；也不要把他这篇里的整句话当模板写进去（可以引他换掉的词，比如“因此”换成“所以”）。
+- 写的是以后怎么写，不是这次怎么改。不说「比初稿……」「把原来的……」。
+- 具体到照着就能做。「更口语」「更自然」「更简洁」「更有个人风格」这种不算，要写出具体怎么做。例如：「“因此”“然而”换成“所以”“但”」「开头直接说事，不写“大家好”」「一句一行，行末不加句号」「结尾问读者一个问题」「不用“首先、其次、最后”」。
+- 大白话，像朋友提醒一句，一般不超过 30 个字。不用「主语、宾语、副词、句式」这类术语，不写「让……更……」这种解释。
+- 终稿是什么语言，rule 和 what 就用什么语言写（终稿是英文就写英文，同样要口语、简短）。`
+
+/**
+ * 从一次改稿里提炼写法。
+ * marked 是程序逐句对比的结果（改过的句子带【D1】【F1】记号），stats 是两稿的整体数字。
+ * 模型要逐句交代每一处改了什么，再归纳成写法；有多少种改法就写多少条。
+ */
+export function extractPrompt({ known = '', marked, stats, comments = [] }) {
   const notes = comments.filter(c => c?.note).map((c, i) => `${i + 1}. 针对「${c.quote}」：${c.note}`).join('\n')
-  return `用户刚改完一份 AI 初稿。请从“初稿 → 终稿”的差异里学习用户的写法。
+  const statText = renderStats(stats)
+  return `用户刚改完一份 AI 写的初稿。请从他的改动里学他的写法。要学全：他改了多少种地方，就学多少种，不要只挑一两条。
 
-分两步做：
-第一步：列出属于内容改动的差异（事实、数字、日期、立场、提到的对象、删掉的开场白或结尾说明），这些一律丢弃，不能变成规则。
-第二步：只从剩下的表达方式差异里，提炼最多 2 条可以迁移到其他题目的写作规则。每条必须带初稿原句和终稿原句。如果没有表达方式上的差异，candidates 留空。
-规则用大白话写，像朋友提醒一句，不超过 25 个字，不用“主语、宾语、副词、前置、句式”这类语法术语，不写“让……更……”这种解释。例如：“开头直接说事，不写今天”“结尾用一句短反问”。
-终稿是什么语言，规则就用什么语言写（终稿是英文就写英文规则，同样要口语、简短）。
-然后对照“已有规则”，指出每条候选与哪些已有规则方向相反（冲突）。只列真正相反的，不相关的不列。
+程序已经逐句对比过初稿和终稿。没动过的句子不带记号。初稿里被改掉或删掉的句子，前面标了【D1】【D2】…；终稿里改出来或新加的句子，前面标了【F1】【F2】…。
 
-输出 JSON：
-{"discarded": ["被丢弃的内容改动"], "candidates": [{"rule": "一句话规则", "before": "初稿原句", "after": "终稿原句", "conflicts": [{"rule_id": "已有规则的 id", "why": "一句理由"}]}]}
+按顺序做四步。
 
-<已有规则>
-${rulesText || '（暂无）'}
-</已有规则>
+一、配对。把 D 和 F 按意思配成一处一处的改动，写进 changes：
+- 一句 D 改成了一句或几句 F，或者几句 D 并成了一句 F，是一处。
+- 整句删掉、终稿里没有对应的，这一处只有 d；整句新加的，只有 f。
+- 每个 D、每个 F 都必须出现在某一处里，一个都不能漏。
+每一处用一句话写清 what（具体改了什么），并判断 kind：
+- style：写法上的改动。换了说法、语气、用词、称呼、人称、句子长短、断行、标点、表情、开头或结尾的方式；删掉了套话、客套、铺垫、过渡、总结、讲道理；加了口头语、自己的感受和经历、对读者说的话。
+- content：只改了事实或意思。数字、日期、名字、立场、补充的新信息、错别字；把说错或说得不准的地方改对（换成更准确的词、把名称补全）也算。
+一处里既换了事实又换了说法，算 style，只学说法那部分。整句删掉多半是 style（他不这么写）。
+
+二、归纳。把 style 的各处归成写法，写进 rules：
+- 一处改动里常常同时有好几种改法（比如既换了称呼、又拆短了句子、又去掉了引号），要分别写成几条，不要只取最显眼的那一种。
+- 同一种改法出现在好几处，合成一条，from 里把这些处的 id 都列上，最能说明问题的那一处放第一个。
+- 不同的改法分开写。有多少种就写多少条，没有条数上限；也不要把一种改法拆成几条来凑数。
+
+三、看整体。<全文对比> 列的是两稿在排版和标点上差别明显的地方：一行写几句、行末加不加标点、感叹号、表情、列表、引号和加粗、话题标签。
+- 每一项看它是不是他的习惯，是就写一条放进 rules，from 留空，evidence 写一句依据，用数字说话。没列出来的项不要写。
+- 第二步已经写过的不要换个说法再写一遍。
+- 不写篇幅（「比初稿短一半」这种话，下次从头写的时候用不上）。
+
+四、对照 <已有写法>：
+- 和某条是同一个意思：same_as 填它的编号。
+- 和某条方向相反：conflicts 里列出它的编号和一句理由。只列真正相反的，不相关的不列。
+
+${RULE_STYLE}
+
+只输出 JSON，形如：
+{"changes":[{"id":1,"d":["D1"],"f":["F1"],"kind":"style","what":"……"}],"rules":[{"rule":"……","from":[1,3],"evidence":"","same_as":"","conflicts":[{"rule_id":"……","why":"……"}]}]}
+
+<已有写法>
+${known || '（暂无）'}
+</已有写法>
 
 <初稿>
-${draft}
+${marked.draftTagged}
 </初稿>
 
 <终稿>
-${final}
-</终稿>${notes === '' ? '' : `
+${marked.finalTagged}
+</终稿>
+
+<全文对比>
+${statText || '（没有明显差别）'}
+</全文对比>${notes === '' ? '' : `
 
 <用户的批注>
-这是用户改稿时自己写下的意见，是他为什么这样改的第一手说明。提炼规则时优先依据它；批注说的是写法的，即使终稿里没有对应的改动，也可以据此提炼规则，这时 before 填被批注的原句，after 留空。
+这是用户改稿时自己写下的意见，是他为什么这样改的第一手说明。归纳写法时优先依据它。批注说的是写法、但终稿里没有对应改动的，也据此写一条：from 留空，evidence 写「批注：」加上他的原话。
 ${notes}
 </用户的批注>`}`
+}
+
+/** 第一轮漏了句子没交代时，只针对漏掉的再问一次。 */
+export function extractMorePrompt({ marked, missing, rules }) {
+  return `用户改完了一份 AI 写的初稿。上一轮已经从他的改动里归纳出一些写法，但还有几句改动没有交代。请只看这几句：${missing.join('、')}。
+
+初稿里被改掉或删掉的句子标了【D…】，终稿里改出来或新加的句子标了【F…】。
+
+做两件事：
+一、把上面列出的这几句配成改动，写进 changes（格式和下面一样；id 从 101 开始编）。每一处写清 what，并判断 kind：style 是写法上的改动，content 是只改了事实或意思。
+二、这些改动里有 <已经归纳出的写法> 没覆盖的改法，就写进 rules；已经有的不要重复写。没有新的就让 rules 为空。
+
+${RULE_STYLE}
+
+只输出 JSON，形如：
+{"changes":[{"id":101,"d":["D1"],"f":["F1"],"kind":"style","what":"……"}],"rules":[{"rule":"……","from":[101],"evidence":""}]}
+
+<已经归纳出的写法>
+${rules.map(r => `- ${r}`).join('\n') || '（暂无）'}
+</已经归纳出的写法>
+
+<初稿>
+${marked.draftTagged}
+</初稿>
+
+<终稿>
+${marked.finalTagged}
+</终稿>`
+}
+
+/**
+ * 把模型的回答整理成可用的结构，认不出来的丢掉。返回 null 表示这份回答用不了。
+ * changes: [{ id, d: ['D1'], f: ['F2'], kind, what }]；rules: [{ rule, from: [id], evidence, sameAs, conflicts }]
+ */
+export function readExtraction(parsed, marked) {
+  if (parsed === null || typeof parsed !== 'object' || !Array.isArray(parsed.rules)) return null
+  const hasD = new Set(marked.removed.map(u => u.id)), hasF = new Set(marked.added.map(u => u.id))
+  const ids = (list, prefix, has) => [...new Set((Array.isArray(list) ? list : [list]).map(x => normalizeId(x, prefix)).filter(id => has.has(id)))]
+  const changes = (Array.isArray(parsed.changes) ? parsed.changes : []).map((c, k) => ({
+    id: Number.isFinite(Number(c?.id)) ? Number(c.id) : k + 1,
+    d: ids(c?.d ?? [], 'D', hasD), f: ids(c?.f ?? [], 'F', hasF),
+    kind: c?.kind === 'content' ? 'content' : 'style', what: String(c?.what ?? '').trim(),
+  })).filter(c => c.d.length + c.f.length > 0)
+  const rules = parsed.rules.filter(r => typeof r?.rule === 'string' && r.rule.trim() !== '').map(r => ({
+    rule: r.rule.trim(),
+    from: (Array.isArray(r.from) ? r.from : []).map(Number).filter(Number.isFinite),
+    evidence: String(r.evidence ?? '').trim(),
+    sameAs: String(r.same_as ?? '').trim().replace(/^\[|\]$/g, ''),
+    conflicts: (Array.isArray(r.conflicts) ? r.conflicts : []).map(x => ({ rule_id: String(x?.rule_id ?? '').trim().replace(/^\[|\]$/g, ''), why: String(x?.why ?? '') })),
+  }))
+  return { changes, rules }
 }
 
 export const REVISE_SYSTEM = '你是改稿助手。只输出改好的全文，不要输出任何别的文字，不要加代码块标记。'

@@ -190,3 +190,21 @@ test('范文带着标题和来源存下来；早先没记来源的能补上', ()
   assert.deepEqual(rows.map(r => [r.title, r.where]), [['旧笔记', 'Obsidian · 我的笔记'], ['周报', '桌面'], [undefined, undefined]])
   assert.equal(store.fillSampleSources('default', known), 0)
 })
+
+test('同一份改稿重新提炼不重复记；整体上的写法带依据入卡，改前改后留空', () => {
+  const store = fresh()
+  const first = store.appendEdit('default', { sessionId: 's', messageId: 'm1', draft: '初稿', final: '终稿' })
+  assert.equal(store.appendEdit('default', { sessionId: 's', messageId: 'm1', draft: '初稿', final: '终稿' }).id, first.id)
+  assert.equal(store.edits('default').length, 1)
+  assert.notEqual(store.appendEdit('default', { sessionId: 's', messageId: 'm1', draft: '初稿', final: '又改了' }).id, first.id)
+  const [whole, many] = store.addPending('default', first.id, [
+    { rule: '一句一行', before: '', after: '', count: 0, evidence: '初稿一行 4 句，终稿一行 1 句', conflicts: [] },
+    { rule: '不用因此', before: '因此很好。', after: '所以挺好', count: 3, evidence: '', conflicts: [] },
+  ])
+  assert.equal(whole.evidence, '初稿一行 4 句，终稿一行 1 句')
+  assert.equal(many.count, 3)
+  assert.equal('count' in whole, false)
+  const rule = store.resolvePending('default', whole.id, 'accept')
+  assert.equal(rule.evidence, '初稿一行 4 句，终稿一行 1 句')
+  assert.match(readFileSync(store.file('default', 'card.md'), 'utf8'), /一句一行\n\n- 依据：初稿一行 4 句，终稿一行 1 句/)
+})

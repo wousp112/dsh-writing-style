@@ -6,10 +6,11 @@ import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { StyleCardStore } from './store.js'
 import { createSources, detectSources, listFolder } from './sources.js'
 import {
-  DENOISE_SYSTEM, EXTRACT_SYSTEM, PICK_SYSTEM, REVISE_SYSTEM, TRIGGER_GUIDE, pickPrompt, revisePrompt, cardDirectory, denoisePrompt, extractPrompt,
+  DENOISE_SYSTEM, EXTRACT_SYSTEM, PICK_SYSTEM, REVISE_SYSTEM, TRIGGER_GUIDE, pickPrompt, revisePrompt, cardDirectory, denoisePrompt, extractMorePrompt, extractPrompt, readExtraction, renderKnown, renderStats,
   parseJson, pickEdits, pickSamples, renderLoadResult, renderRules,
 } from './prompts.js'
 import { looksGenerated } from '../shared/pick.js'
+import { markChanges, missingIds, textStats } from '../shared/changes.js'
 
 export const name = 'style-card'
 export const inject = ['tools', 'systemPrompt']
@@ -19,6 +20,10 @@ const SAMPLE_BUDGET_CHARS = 20000
 /** 历史改稿对的字符预算。从最近的往回取。 */
 const EDIT_BUDGET_CHARS = 8000
 const API = '/api/style-card'
+/** 一次改稿里，没被模型交代的句子占到这个比例（且不少于 2 句）就补问一次。 */
+const FOLLOW_UP_SHARE = 0.1
+/** 一次改稿最多交出多少条待确认的写法。只是防止异常输出刷屏，正常改稿到不了。 */
+const MAX_CANDIDATES = 40
 
 /** 各来源轮流取最新的一篇，直到取满。条数多的来源不会把名额占满。 */
 export function shareSlots(groups, limit) {
@@ -217,32 +222,103 @@ export function apply(ctx) {
       store.appendEvent(id, { type: 'revise', sessionId, comments: notes.length })
       return { text: revised }
     },
-    /** 改稿后记住改法：存下初稿/终稿，抽规则候选，放进待确认队列。绝不直接改卡。 */
+    /**
+     * 改稿后记住改法：存下初稿和终稿，提炼写法，放进待确认队列。绝不直接改卡。
+     * 做法：程序先逐句对比、给改过的句子编号；模型逐句交代每一处改了什么，再归纳成写法；
+     * 程序核对有没有漏掉的句子，漏得多就只针对漏掉的再问一次。改了多少种就交多少条，没有上限。
+     */
     async learn({ sessionId, messageId, draft, final, cardId, comments }, signal) {
       if (typeof draft !== 'string' || typeof final !== 'string') throw new Error('缺少初稿或终稿')
       const id = store.resolveCardId(cardId ?? lastLoaded.get(sessionId) ?? selected.get(sessionId))
       const edit = store.appendEdit(id, { sessionId, messageId, draft, final })
       store.appendEvent(id, { type: 'edit_commit', sessionId, editId: edit.id, ratio: edit.ratio })
       const notes = cleanComments(comments)
+      const none = { cardId: id, ratio: edit.ratio, candidates: [], summary: { sentences: 0, changes: 0, content: 0, known: 0 } }
       // 一个字没改、也没写批注：没有可学的。只写了批注没改字，批注本身就是意见，照样学。
-      if (draft.trim() === final.trim() && notes.length === 0) return { cardId: id, ratio: 0, candidates: [] }
-      const raw = await askModel(sessionId, EXTRACT_SYSTEM, extractPrompt(renderRules(store.rules(id)), draft, final, notes), signal)
-      const parsed = parseJson(raw)
-      const known = new Map(store.rules(id).filter(r => r.status === 'active').map(r => [r.id, r.rule]))
-      const candidates = (Array.isArray(parsed?.candidates) ? parsed.candidates : [])
-        .filter(c => typeof c?.rule === 'string' && c.rule.trim() !== '')
-        .slice(0, 2)
-        .map(c => ({
-          rule: c.rule.trim(), before: String(c.before ?? ''), after: String(c.after ?? ''),
+      if (draft.trim() === final.trim() && notes.length === 0) return { ...none, ratio: 0 }
+      const marked = markChanges(draft, final)
+      const stats = { draft: textStats(draft), final: textStats(final) }
+      const total = marked.removed.length + marked.added.length
+      // 只动了换行和句末标点时，逐句对比看不出来，由整体数字去判断。
+      // 句子一字没动、排版和标点也没有明显差别、又没有批注（比如只调了空格）：没什么可学的，不花这次调用。
+      if (total === 0 && renderStats(stats) === '' && notes.length === 0) return none
+      const active = store.rules(id).filter(r => r.status === 'active')
+      const waiting = store.pending(id)
+      const ask = async (text) => {
+        // 回答读不出来时重问一次。读不出来不能当成「没学到」，否则界面会说这次改的只是内容。
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const got = readExtraction(parseJson(await askModel(sessionId, EXTRACT_SYSTEM, text, signal)), marked)
+          if (got !== null) return got
+        }
+        throw new Error('模型的回答读不出来，请重试')
+      }
+      const got = await ask(extractPrompt({ known: renderKnown(active, waiting), marked, stats, comments: notes }))
+      const missing = missingIds(marked, got.changes)
+      if (missing.length >= Math.max(2, Math.ceil(total * FOLLOW_UP_SHARE))) {
+        // 补问失败不影响已经拿到的结果。
+        try {
+          const more = await ask(extractMorePrompt({ marked, missing, rules: got.rules.map(r => r.rule) }))
+          got.changes.push(...more.changes)
+          got.rules.push(...more.rules)
+        } catch { /* 第一轮的结果照常用 */ }
+      }
+      const textOf = new Map([...marked.removed, ...marked.added].map(u => [u.id, u.text]))
+      // 每一处改动在稿子里的位置（0–1）：有终稿句子的按终稿算，整句删掉的按它在初稿里的位置算。
+      const num = x => Number(x.slice(1))
+      const place = c => (c.f.length > 0 ? Math.min(...c.f.map(num)) / (marked.added.length + 1) : Math.min(...c.d.map(num)) / (marked.removed.length + 1))
+      const changeOf = new Map(got.changes.map(c => [c.id, { ...c, order: place(c) }]))
+      const activeRule = new Map(active.map(r => [r.id, r.rule]))
+      const waitingIds = new Set(waiting.map(p => p.id))
+      const seenText = new Set()
+      let known = 0
+      const candidates = []
+      for (const r of got.rules) {
+        // 卡里已经有、或者已经在等确认的，不重复提。
+        if (activeRule.has(r.sameAs) || waitingIds.has(r.sameAs)) { known++; continue }
+        const key = r.rule.replace(/[\s，。、,.!！“”"'「」]/g, '')
+        if (seenText.has(key)) continue
+        seenText.add(key)
+        const places = r.from.map(n => changeOf.get(n)).filter(Boolean)
+        const first = places[0]
+        candidates.push({
+          rule: r.rule,
+          // 原句由程序按编号取，不用模型抄写的，保证和稿子一字不差。
+          before: first ? first.d.map(x => textOf.get(x)).join('\n') : '',
+          after: first ? first.f.map(x => textOf.get(x)).join('\n') : '',
+          count: places.length, evidence: r.evidence,
+          order: first ? first.order : Number.MAX_SAFE_INTEGER,
           // 只保留确实存在的旧规则 id，模型编出来的丢掉。
-          conflicts: (Array.isArray(c.conflicts) ? c.conflicts : []).filter(x => known.has(x?.rule_id))
-            .map(x => ({ rule_id: x.rule_id, why: String(x.why ?? ''), rule: known.get(x.rule_id) })),
-        }))
-      return { cardId: id, ratio: edit.ratio, candidates: store.addPending(id, edit.id, candidates) }
+          conflicts: r.conflicts.filter(x => activeRule.has(x.rule_id)).map(x => ({ ...x, rule: activeRule.get(x.rule_id) })),
+        })
+      }
+      // 按改动在稿子里出现的先后排，用户顺着稿子往下认；整体上的写法放最后。同一处改动学到的几条挨在一起。
+      candidates.sort((x, y) => x.order - y.order)
+      const picked = candidates.slice(0, MAX_CANDIDATES).map(({ order, ...c }) => c)
+      const summary = { sentences: total, changes: got.changes.length, content: got.changes.filter(c => c.kind === 'content').length, known }
+      store.appendEvent(id, { type: 'learn', sessionId, editId: edit.id, missing: missing.length, ...summary, candidates: picked.length })
+      return { cardId: id, ratio: edit.ratio, candidates: store.addPending(id, edit.id, picked), summary }
+    },
+    /** 这条回复以前改过的话，返回最近一次改到的终稿：再打开「改稿」时接着改，不用重改一遍。 */
+    async 'edit/last'({ messageId }) {
+      if (typeof messageId !== 'string' || messageId === '') return {}
+      let best
+      for (const card of store.listCards()) {
+        for (const e of store.edits(card.id)) {
+          if (e.messageId === messageId && e.final !== e.draft && (best === undefined || e.createdAt > best.createdAt)) best = e
+        }
+      }
+      return best === undefined ? {} : { draft: best.draft, final: best.final }
     },
     async 'pending/resolve'({ cardId, pendingId, action }) {
       if (!['accept', 'ignore'].includes(action)) throw new Error('action 只能是 accept 或 ignore')
       return { rule: store.resolvePending(cardId, pendingId, action) }
+    },
+    /** 一批待确认的写法一次处理完：accept 里的加入风格卡，ignore 里的忽略。 */
+    async 'pending/resolve-all'({ cardId, accept, ignore }) {
+      const ids = list => (Array.isArray(list) ? list.filter(x => typeof x === 'string') : [])
+      // 其中某条已经在别处处理过（比如另一个窗口里点过）就跳过，不让整批失败。
+      const run = (list, action) => ids(list).filter((pendingId) => { try { store.resolvePending(cardId, pendingId, action); return true } catch { return false } }).length
+      return { accepted: run(accept, 'accept'), ignored: run(ignore, 'ignore') }
     },
     async 'rule/update'({ cardId, ruleId, rule }) {
       store.updateRule(cardId, ruleId, rule)

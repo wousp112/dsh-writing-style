@@ -188,6 +188,9 @@ export class StyleCardStore {
   }
 
   appendEdit(id, { sessionId, messageId, draft, final }) {
+    // 同一份改稿重新提炼（比如上次没成功、点了重试）不重复记。
+    const last = this.edits(id).at(-1)
+    if (last !== undefined && last.messageId === messageId && last.draft === draft && last.final === final) return last
     const row = { id: shortId('e'), sessionId, messageId, draft, final, ratio: editRatio(draft, final), createdAt: now() }
     appendJsonl(this.file(id, 'edits.jsonl'), row)
     return row
@@ -208,6 +211,8 @@ export class StyleCardStore {
   addPending(id, editId, candidates) {
     const rows = candidates.map(c => ({
       id: shortId('p'), editId, rule: c.rule, before: c.before, after: c.after,
+      // count：这条写法来自几处改动；evidence：没有原句对照时（整体上的写法）的依据。
+      ...(c.count > 1 ? { count: c.count } : {}), ...(c.evidence ? { evidence: c.evidence } : {}),
       conflicts: c.conflicts ?? [], status: 'pending', createdAt: now(),
     }))
     for (const row of rows) appendJsonl(this.file(id, 'pending.jsonl'), row)
@@ -227,6 +232,7 @@ export class StyleCardStore {
       const rules = this.rules(id)
       rule = {
         id: `r_${String(rules.length + 1).padStart(4, '0')}`, rule: item.rule, before: item.before, after: item.after,
+        ...(item.evidence ? { evidence: item.evidence } : {}),
         source: { type: 'edit', edit_id: item.editId }, status: 'active',
         superseded_by: null, superseded_reason: null, created_at: now(),
       }
@@ -280,13 +286,13 @@ export class StyleCardStore {
     const lines = [`# ${card.name}`, '', `适用：${card.whenToUse || '（未填）'}`, `不适用：${card.notFor || '（未填）'}`, '',
       '> 本文件由插件生成，只供阅读。要改规则，请在 DSH 的「语言风格卡」页面操作，或直接改同目录的 rules.jsonl。', '', '## 生效规则', '']
     for (const r of rules.filter(x => x.status === 'active')) {
-      lines.push(`### [${r.id}] ${r.rule}`, '', `- 改前：${r.before}`, `- 改后：${r.after}`, '')
+      lines.push(`### [${r.id}] ${r.rule}`, '', ...(r.before || r.after ? [`- 改前：${r.before}`, `- 改后：${r.after}`] : r.evidence ? [`- 依据：${r.evidence}`] : []), '')
     }
     const off = rules.filter(x => x.status !== 'active')
     if (off.length > 0) lines.push('## 已停用规则', '')
     for (const r of off) {
       const why = r.status === 'superseded' ? `被 ${r.superseded_by} 替代${r.superseded_reason ? `：${r.superseded_reason}` : ''}` : '已删除'
-      lines.push(`### ~~[${r.id}] ${r.rule}~~（${why}）`, '', `- 改前：${r.before}`, `- 改后：${r.after}`, '')
+      lines.push(`### ~~[${r.id}] ${r.rule}~~（${why}）`, '', ...(r.before || r.after ? [`- 改前：${r.before}`, `- 改后：${r.after}`] : r.evidence ? [`- 依据：${r.evidence}`] : []), '')
     }
     lines.push(`## 范文（${this.samples(id).length} 篇，见 samples.jsonl）`, '')
     writeAtomic(this.file(id, 'card.md'), lines.join('\n'))

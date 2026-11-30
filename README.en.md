@@ -43,8 +43,10 @@ If nothing suitable is found, click "Import manually" and paste.
 When it reads right, click "Copy & remember":
 
 - The final text goes to your clipboard, so you can send it right away.
-- The panel lists what you changed (the sentence before and after) and the rule it drew from each change, two at most. Your comments are its first-hand evidence for why you changed something.
-- A rule takes effect only when you click "Add to card". If you do not, nothing is saved.
+- It compares the draft and your final text sentence by sentence and looks at every change. However many kinds of change you made, that is how many rules it proposes. There is no cap. Changes to facts (dates, numbers, names) do not become rules.
+- The panel groups rules by change: the sentence before and after on top, the rules learned from it below. Your comments are its first-hand evidence for why you changed something.
+- All proposed rules start selected. Untick the ones you do not want and click "Add to card" once. If you do not, nothing is saved.
+- Rules the card already has are not proposed again.
 
 ![After copying: what changed and what was learned](docs/images/en-candidates.png)
 

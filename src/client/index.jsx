@@ -6,6 +6,7 @@ import css from './style.css'
 import { isChinese, localize, tr } from './i18n.js'
 import { shortlist } from '../shared/pick.js'
 import { commentRanges, extractDrafts, isDelivery } from '../shared/draft.js'
+import { markChanges } from '../shared/changes.js'
 
 export const name = 'style-card-client'
 export const inject = ['slots']
@@ -246,30 +247,77 @@ function TailEdit({ turn: location, useChat, openEditor, isFresh }) {
 
 // ---------- 改稿：编辑、批注、确认学到的写法 ----------
 
+/** 同一处改动里学到的几条写法排在一起，这一处的改前改后只显示一次。没有原句对照的（整体上的写法）各自成组。 */
+function groupByChange(items) {
+  const groups = []
+  for (const item of items) {
+    const key = item.before || item.after ? `${item.before}\u0000${item.after}` : ''
+    const last = groups[groups.length - 1]
+    if (key !== '' && last?.key === key) last.items.push(item)
+    else groups.push({ key, before: item.before, after: item.after, items: [item] })
+  }
+  return groups
+}
+
 /**
- * 一条学到的写法，等用户确认。
- * 先给「改了什么」（改前 → 改后），再给「为什么」（提炼出的写法）：用户先认出这是自己刚才的哪一处改动，才判断得了该不该记。
+ * 学到的写法，等用户确认。
+ * 一次改稿能学到十几条，所以默认全选：看一遍，去掉不要的，一次加入；没勾的当作不要。
+ * 先给「改了什么」（改前 → 改后），再给从这一处学到的写法：用户先认出这是自己刚才的哪一处改动，才判断得了该不该记。
+ * bar 决定按钮放哪：页面里跟在列表后面，面板里钉在底部。
  */
-function RuleCandidate({ item, cardId, onDone }) {
+function Learned({ items, cardId, onDone, barClass = 'sc-row', listClass = 'sc-list' }) {
+  const [off, setOff] = useState(() => new Set())
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
-  const act = async (action) => {
+  const picked = items.filter(i => !off.has(i.id))
+  const toggle = id => setOff((prev) => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next })
+  const resolve = async (accept) => {
+    const yes = accept ? picked.map(i => i.id) : []
     setBusy(true)
-    try { await api('pending/resolve', { cardId, pendingId: item.id, action }); onDone(item.id) } catch (e) { setError(e.message); setBusy(false) }
+    setError(null)
+    try {
+      await api('pending/resolve-all', { cardId, accept: yes, ignore: items.filter(i => !yes.includes(i.id)).map(i => i.id) })
+      setBusy(false)
+      onDone({ accepted: yes.length })
+    } catch (e) { setError(e.message); setBusy(false) }
   }
-  return h('div', { className: 'sc-rule' },
-    (item.before || item.after) && h('p', { className: 'sc-pair' },
-      item.before && h('s', null, item.before),
-      item.before && item.after && h('span', { 'aria-hidden': true }, '→'),
-      item.after && h('span', null, item.after)),
-    h('div', { className: 'sc-rule-title' }, item.rule),
-    item.conflicts?.length > 0 && h('div', { className: 'sc-conflict' },
-      h('span', null, '将替换下面这条写法，可随时恢复'),
-      item.conflicts.map(c => h('span', { key: c.rule_id, className: 'sc-conflict-old' }, c.rule ?? c.rule_id))),
+  return h(React.Fragment, null,
+    h('div', { className: listClass }, groupByChange(items).map((g, k) => h('div', { key: g.items[0].id, className: 'sc-group' },
+      (g.before || g.after) && h('p', { className: 'sc-pair' },
+        g.before && h('s', { title: g.before }, g.before),
+        g.before && g.after && h('span', { 'aria-hidden': true }, '→'),
+        // 整句新加的没有改前，前面加个加号，免得看着像一句普通的话。
+        g.after && h('span', { title: g.after, className: g.before ? undefined : 'sc-added' }, g.after)),
+      g.items.map(item => h('label', { key: item.id, className: `sc-pick${off.has(item.id) ? ' sc-pick-off' : ''}` },
+        h('input', { type: 'checkbox', checked: !off.has(item.id), disabled: busy, onChange: () => toggle(item.id) }),
+        h('span', { className: 'sc-pick-body' },
+          h('span', { className: 'sc-rule-title' }, item.rule, item.count > 1 && h('span', { className: 'sc-times' }, `${item.count} 处`)),
+          !item.before && !item.after && item.evidence && h('span', { className: 'sc-sub' }, item.evidence),
+          item.conflicts?.length > 0 && h('span', { className: 'sc-conflict' },
+            h('span', null, '将替换下面这条写法，可随时恢复'),
+            item.conflicts.map(c => h('span', { key: c.rule_id, className: 'sc-conflict-old' }, c.rule ?? c.rule_id))))))))),
     error && h('span', { className: 'sc-error' }, error),
-    h('div', { className: 'sc-row' },
-      h('button', { type: 'button', className: 'sc-btn sc-btn-primary', disabled: busy, onClick: () => act('accept') }, '加入风格卡'),
-      h('button', { type: 'button', className: 'sc-btn', disabled: busy, onClick: () => act('ignore') }, '忽略')))
+    h('div', { className: barClass },
+      h('button', { type: 'button', className: 'sc-btn sc-btn-lg', disabled: busy, onClick: () => resolve(false) }, items.length > 1 ? '全部忽略' : '忽略'),
+      h('button', { type: 'button', className: 'sc-btn sc-btn-primary sc-btn-lg', disabled: busy || picked.length === 0, onClick: () => resolve(true) }, '加入风格卡')))
+}
+
+/** 这次改稿看了多少、学了多少，一句话交代。分成几小段返回，界面用分号连起来（各段单独翻译）。 */
+function learnedNote(r, cards) {
+  const s = r.summary
+  const parts = []
+  if (s?.changes > 0) parts.push(s.content > 0 ? `共 ${s.changes} 处改动，${s.content} 处改的是内容` : `共 ${s.changes} 处改动`)
+  if (s?.known > 0) parts.push(`${s.known} 条风格卡里已有`)
+  if (r.candidates.length > 0 && cards.length > 1) parts.push(`将加入「${cards.find(c => c.id === r.cardId)?.name ?? r.cardId}」`)
+  return parts.length === 0 ? null : h('span', { className: 'sc-sub' }, ...parts.flatMap((p, k) => (k === 0 ? [p] : ['；', p])))
+}
+
+/** 分析完之后那一句结论。 */
+function learnedTitle(r, inPanel) {
+  if (r.candidates.length > 0) return inPanel ? `已复制终稿，学到 ${r.candidates.length} 条写法` : `学到 ${r.candidates.length} 条写法`
+  if (r.added > 0) return `已加入 ${r.added} 条写法`
+  if (r.unchanged) return '已复制终稿'
+  return r.summary?.known > 0 ? '已复制终稿。这次的改法风格卡里都有了' : '已复制终稿。这次改的是内容，没有新写法'
 }
 
 /** 选中的那段文字在屏幕上的位置。输入框本身量不出来，借下面垫着的那层同样排版的文字来量。 */
@@ -389,20 +437,22 @@ function DraftEditor({ editing, actions }) {
 /** 复制之后：告诉用户这次改了什么、它从中学到了什么，由用户决定记不记。 */
 function DraftResult({ result, cards, actions, onClose }) {
   const r = result
+  const listing = r?.status === 'done' && r.candidates.length > 0
   const title = r === null ? '已复制终稿'
     : r.status === 'working' ? '已复制终稿，正在分析你的修改…'
       : r.status === 'error' ? '已复制终稿'
-        : r.candidates.length > 0 ? `已复制终稿，学到 ${r.candidates.length} 条写法`
-          : r.unchanged ? '已复制终稿' : '已复制终稿。这次改的是内容，没有新写法'
+        : learnedTitle(r, true)
+  const note = r?.status === 'done' ? learnedNote(r, cards) : null
   return h('div', { className: 'sc-draft sc-draft-result', role: 'status' },
     h('p', { className: 'sc-result-title' }, title),
     r?.status === 'error' && h('span', { className: 'sc-error' }, `无法提炼这次的改法：${r.error}`),
-    r?.status === 'done' && r.candidates.length > 0 && cards.length > 1
-      && h('span', { className: 'sc-sub' }, `将加入「${cards.find(c => c.id === r.cardId)?.name ?? r.cardId}」`),
-    r?.status === 'done' && r.candidates.length > 0 && h('div', { className: 'sc-list' }, r.candidates.map(item => h(RuleCandidate, { key: item.id, item, cardId: r.cardId, onDone: actions.resolveOne }))),
-    h('div', { className: 'sc-row sc-row-between sc-draft-bar' },
-      r?.status === 'done' && r.candidates.length > 1 ? h('button', { type: 'button', className: 'sc-link sc-link-edge', onClick: actions.acceptAll }, '全部加入') : h('span'),
-      h('button', { type: 'button', className: 'sc-btn sc-btn-lg', onClick: onClose }, '关闭')))
+    r?.status === 'working' && r.sentences > 3 && h('span', { className: 'sc-sub' }, `正在逐句对比 ${r.sentences} 句改动，大约半分钟`),
+    note,
+    listing
+      ? h(Learned, { items: r.candidates, cardId: r.cardId, onDone: actions.resolved, barClass: 'sc-row sc-row-end sc-draft-bar' })
+      : h('div', { className: 'sc-row sc-row-end sc-draft-bar' },
+        r?.status === 'error' && h('button', { type: 'button', className: 'sc-btn sc-btn-lg', onClick: actions.retryLearn }, '重试'),
+        h('button', { type: 'button', className: 'sc-btn sc-btn-lg', onClick: onClose }, '关闭')))
 }
 
 /** 右侧面板里的「改稿」页。做法照宿主的「计划审阅」：文档开在会话右边，在那里看和改。 */
@@ -449,16 +499,14 @@ function Overlay({ useEditor, useCards, markSeen, close, dismissResult, ...actio
   const title = r === null ? ''
     : r.status === 'working' ? (r.copied ? '已复制终稿，正在分析你的修改…' : '正在分析你的修改…')
       : r.status === 'error' ? '无法提炼这次的改法'
-        : r.candidates.length > 0 ? `学到 ${r.candidates.length} 条写法`
-          : r.unchanged ? '已复制终稿' : '已复制。这次改的是内容，没有新写法'
+        : learnedTitle(r, false)
   const float = r !== null && createPortal(h('div', { className: 'sc-float', role: 'status' },
     h('div', { className: 'sc-float-head' }, h('span', null, title),
       h('button', { type: 'button', className: 'sc-x', 'aria-label': '关闭', onClick: dismissResult }, '×')),
     r.status === 'error' && h('span', { className: 'sc-error' }, r.error),
-    r.status === 'done' && r.candidates.length > 0 && cards.length > 1
-      && h('span', { className: 'sc-sub' }, `将加入「${cards.find(c => c.id === r.cardId)?.name ?? r.cardId}」`),
-    r.status === 'done' && r.candidates.map(item => h(RuleCandidate, { key: item.id, item, cardId: r.cardId, onDone: actions.resolveOne })),
-    r.status === 'done' && r.candidates.length > 1 && h('button', { type: 'button', className: 'sc-link sc-link-edge', onClick: actions.acceptAll }, '全部加入')), document.body)
+    r.status === 'error' && h('div', { className: 'sc-row sc-row-end' }, h('button', { type: 'button', className: 'sc-btn', onClick: actions.retryLearn }, '重试')),
+    r.status === 'done' && learnedNote(r, cards),
+    r.status === 'done' && r.candidates.length > 0 && h(Learned, { items: r.candidates, cardId: r.cardId, onDone: actions.resolved, barClass: 'sc-row sc-row-end' })), document.body)
   return h(React.Fragment, null, editor, float)
 }
 
@@ -880,7 +928,7 @@ function CardsPage({ useCards, refresh }) {
 
       detail.pending.length > 0 && h('section', { className: 'sc-section sc-section-hl' },
         h('h2', null, '待确认', h('span', { className: 'sc-count' }, detail.pending.length)),
-        h('div', { className: 'sc-list' }, detail.pending.map(item => h(RuleCandidate, { key: item.id, item, cardId: card.id, onDone: () => refresh() })))),
+        h(Learned, { key: detail.pending.map(p => p.id).join(), items: detail.pending, cardId: card.id, onDone: () => refresh(), barClass: 'sc-row sc-row-lead' })),
 
       h('section', { className: 'sc-section' },
         h('h2', null, '写法', active.length > 0 && h('span', { className: 'sc-count' }, active.length)),
@@ -959,6 +1007,20 @@ export function apply(ctx) {
   const editorActions = (sessionId) => {
     const store = editorFor(sessionId)
     const edit = patch => store.set(s => ({ editing: s.editing && { ...s.editing, ...(typeof patch === 'function' ? patch(s.editing) : patch) } }))
+    /** 提炼这次改稿。失败时把这次的内容留着，用户点「重试」不用重改一遍。 */
+    const learnFrom = async (payload, copied) => {
+      const marked = markChanges(payload.draft, payload.final)
+      store.set({ result: { status: 'working', copied, candidates: [], sentences: marked.removed.length + marked.added.length } })
+      try {
+        const data = await api('learn', payload)
+        const unchanged = payload.final.trim() === payload.draft.trim() && payload.comments.length === 0
+        // 没改字又没复制成功：没有任何可报告的事，编辑区里已经有错误提示。
+        store.set({ result: unchanged && !copied ? null : { status: 'done', copied, cardId: data.cardId, candidates: data.candidates, summary: data.summary, unchanged } })
+        void refresh()
+      } catch (e) {
+        store.set({ result: { status: 'error', copied, error: e.message, candidates: [], payload } })
+      }
+    }
     return {
       setText: text => edit({ text, error: null }),
       pickDraft: index => edit(e => ({ index, draft: e.drafts[index], text: e.drafts[index], comments: [], applied: [], undo: null, error: null })),
@@ -977,20 +1039,12 @@ export function apply(ctx) {
         } catch (e) { edit({ revising: false, error: e.message }) }
       },
       undoRevise: () => edit(e => (e.undo ? { text: e.undo.text, comments: e.undo.comments, applied: e.undo.applied, undo: null } : {})),
-      resolveOne: id => store.set((s) => {
-        if (s.result === null) return {}
-        const left = s.result.candidates?.filter(c => c.id !== id) ?? []
-        return { result: { ...s.result, candidates: left, unchanged: left.length === 0 ? true : s.result.unchanged } }
-      }),
-      acceptAll: async () => {
-        const r = store.getSnapshot().result
-        if (!r?.candidates?.length) return
-        try {
-          for (const item of r.candidates) await api('pending/resolve', { cardId: r.cardId, pendingId: item.id, action: 'accept' })
-          store.set({ result: { ...r, candidates: [], unchanged: true } })
-        } catch (e) { store.set({ result: { ...r, status: 'error', error: e.message, candidates: [] } }) }
+      // 这一批写法处理完了（加入了几条，其余忽略）。
+      resolved: ({ accepted }) => {
+        store.set(s => (s.result === null ? {} : { result: { ...s.result, candidates: [], added: accepted, unchanged: true } }))
         void refresh()
       },
+      retryLearn: () => { const last = store.getSnapshot().result; if (last?.payload) void learnFrom(last.payload, last.copied) },
       retryCopy: async () => {
         const s = store.getSnapshot()
         if (s.editing === null || !(await copyText(s.editing.text))) return
@@ -1006,15 +1060,7 @@ export function apply(ctx) {
         store.set({ editing: !copied ? { ...editing, copyFailed: true } : s.surface === 'panel' ? { ...editing, done: true } : null, result: { status: 'working', copied, candidates: [] } })
         // 改过的字和写过的批注都是用户的意见，一起交给提炼。
         const comments = [...editing.applied, ...editing.comments].map(({ quote, note }) => ({ quote, note }))
-        try {
-          const data = await api('learn', { sessionId, messageId: editing.messageId, draft: editing.draft, final: editing.text, comments })
-          const unchanged = editing.text.trim() === editing.draft.trim() && comments.length === 0
-          // 没改字又没复制成功：没有任何可报告的事，编辑区里已经有错误提示。
-          store.set({ result: unchanged && !copied ? null : { status: 'done', copied, cardId: data.cardId, candidates: data.candidates, unchanged } })
-          void refresh()
-        } catch (e) {
-          store.set({ result: { status: 'error', copied, error: e.message, candidates: [] } })
-        }
+        await learnFrom({ sessionId, messageId: editing.messageId, draft: editing.draft, final: editing.text, comments }, copied)
       },
     }
   }
@@ -1059,6 +1105,18 @@ export function apply(ctx) {
           editing: { messageId, drafts, index, draft: drafts[index], text: drafts[index], comments: [], applied: [], undo: null, revising: false, copyFailed: false, error: null, done: false },
           result: null,
         })
+        // 这篇以前改过：接着上次改到的样子，不用重改一遍。想从头来有「还原初稿」。
+        if (!auto) {
+          api('edit/last', { sessionId, messageId }).then((last) => {
+            if (typeof last?.final !== 'string') return
+            store.set((s) => {
+              const e = s.editing
+              if (e === null || e.messageId !== messageId || e.done === true || e.text !== e.draft) return {}
+              const at = e.drafts.indexOf(last.draft)
+              return at === -1 ? {} : { editing: { ...e, index: at, draft: e.drafts[at], text: last.final } }
+            })
+          }).catch(() => {})
+        }
       }
       let surface = 'modal'
       if (panel !== null) {
