@@ -1,6 +1,6 @@
 {
   "name": "dsh-writing-style",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "语言风格卡：让 DeepSeek Harness 从你亲手写过的文字和每一次改稿里学会你的写法。Style Card for DSH: learns your writing style from your own texts and edits, stored as local plain files.",
   "type": "module",
   "license": "MIT",
@@ -46,7 +46,7 @@
     "build": "node scripts/build.mjs",
     "watch": "node scripts/build.mjs --watch",
     "test": "node --test \"test/*.test.js\"",
-    "prepack": "node scripts/build.mjs"
+    "pretest": "node scripts/build.mjs"
   },
   "peerDependencies": {
     "@deepseek-ai/dsh-home-paths": ">=0.2.2-rc.1 <0.3.0-0",

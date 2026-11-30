@@ -75,7 +75,7 @@ $DSH_HOME/style-cards/          # ~/.dsh/style-cards/ by default
 Requires DeepSeek Harness `0.2.2-rc.1` or a later 0.2.x.
 
 ```bash
-dsh plugin --profile web add dsh-writing-style
+dsh plugin --profile web add github:wousp112/dsh-writing-style
 ```
 
 Restart DSH afterwards.
@@ -103,8 +103,7 @@ The full flow runs on DSH web `0.2.2-rc.1`. On `0.2.2-rc.5`, loading, automatic 
 
 ```bash
 npm install --legacy-peer-deps   # skip host-provided @deepseek-ai/* packages
-npm run build                    # bundle the UI into lib/client.js
-npm test                         # unit tests for storage and prompts
+npm test                         # rebuilds the UI into lib/client.js, then runs the unit tests
 ```
 
 Use a separate `DSH_HOME` for development, not your daily `~/.dsh`. Link install: `dsh plugin --profile web add <path to this repo>`. Note: removing a link install with `dsh plugin remove` makes pnpm delete this repo's `node_modules`; reinstall to recover.

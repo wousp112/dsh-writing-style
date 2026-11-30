@@ -75,7 +75,7 @@ $DSH_HOME/style-cards/          # 默认是 ~/.dsh/style-cards/
 需要 DeepSeek Harness `0.2.2-rc.1` 或更新的 0.2.x 版本。
 
 ```bash
-dsh plugin --profile web add dsh-writing-style
+dsh plugin --profile web add github:wousp112/dsh-writing-style
 ```
 
 装完重启 DSH。
@@ -103,8 +103,7 @@ dsh plugin --profile web add dsh-writing-style
 
 ```bash
 npm install --legacy-peer-deps   # 不拉取宿主提供的 @deepseek-ai/* 包
-npm run build                    # 打包界面到 lib/client.js
-npm test                         # 存储层和提示词的单元测试
+npm test                         # 先重新打包界面到 lib/client.js，再跑单元测试
 ```
 
 联调请用独立的 `DSH_HOME`，不要用日常的 `~/.dsh`。本地链接安装：`dsh plugin --profile web add <本仓库路径>`。注意：用 `dsh plugin remove` 卸载链接安装时，pnpm 会删掉本仓库的 `node_modules`，重装即可。
