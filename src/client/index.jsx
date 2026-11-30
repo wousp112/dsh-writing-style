@@ -297,6 +297,7 @@ function DraftText({ text, comments, readOnly, onChange, onAnnotate }) {
   const mirrorRef = useRef(null)
   const areaRef = useRef(null)
   const noteRef = useRef(null)
+  const popRef = useRef(null)
   const [sel, setSel] = useState(null) // { quote, left, top }
   const [note, setNote] = useState(null) // null 表示还没开始写
   const marks = sel && note !== null ? [...comments, { quote: sel.quote }] : comments
@@ -328,11 +329,18 @@ function DraftText({ text, comments, readOnly, onChange, onAnnotate }) {
     closeSel()
   }
   useEffect(() => { if (note !== null) noteRef.current?.focus() }, [note !== null])
-  const popover = sel && createPortal(h('div', { className: 'sc-annotate', style: { left: sel.left, top: sel.top }, onMouseDown: (e) => { if (e.target.tagName !== 'INPUT') e.preventDefault() } },
+  // 划错了、点错了：点一下框以外的任何地方就收起，不用非得按 Esc。
+  useEffect(() => {
+    if (sel === null) return undefined
+    const onDown = (e) => { if (!popRef.current?.contains(e.target)) closeSel() }
+    document.addEventListener('mousedown', onDown, true)
+    return () => document.removeEventListener('mousedown', onDown, true)
+  }, [sel === null])
+  const popover = sel && createPortal(h('div', { ref: popRef, className: 'sc-annotate', style: { left: sel.left, top: sel.top }, onMouseDown: (e) => { if (e.target.tagName !== 'INPUT') e.preventDefault() } },
     note === null
       ? h('button', { type: 'button', className: 'sc-btn sc-btn-sm', onClick: () => setNote('') }, '批注')
       : h('form', { className: 'sc-row', onSubmit: (e) => { e.preventDefault(); submit() } },
-        h('input', { ref: noteRef, className: 'sc-input sc-annotate-input', 'aria-label': '批注', placeholder: '这里想怎么改', value: note, maxLength: 500, onChange: e => setNote(e.target.value), onKeyDown: (e) => { if (e.key === 'Escape') { e.stopPropagation(); closeSel(); areaRef.current?.focus() } } }),
+        h('input', { ref: noteRef, className: 'sc-input sc-annotate-input', 'aria-label': '批注', placeholder: '这里想怎么改', value: note, maxLength: 500, onChange: e => setNote(e.target.value), onKeyDown: (e) => { if (e.key === 'Escape') { e.stopPropagation(); closeSel(); const area = areaRef.current; if (area) { area.focus(); area.setSelectionRange(area.selectionEnd, area.selectionEnd) } } } }),
         h('button', { type: 'submit', className: 'sc-btn sc-btn-primary sc-btn-sm', disabled: note.trim() === '' }, '添加'))), document.body)
   return h('div', { className: 'sc-doc-scroll', onScroll: () => { if (note === null) setSel(null) } },
     h('div', { className: 'sc-doc' },
