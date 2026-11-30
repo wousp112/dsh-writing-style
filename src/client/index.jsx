@@ -326,8 +326,9 @@ function usePeek() {
       const below = window.innerHeight - r.bottom
       const style = { left: r.left + 28, width: r.width - 28 }
       // 下方放不下就放到上方。弹窗贴着这一行，鼠标移过去不会经过空隙。
-      if (below >= 220 || below >= r.top) Object.assign(style, { top: r.bottom - 4, maxHeight: Math.min(320, Math.max(120, below - 16)) })
-      else Object.assign(style, { bottom: window.innerHeight - r.top - 4, maxHeight: Math.min(320, Math.max(120, r.top - 16)) })
+      const want = Math.max(320, Math.round(window.innerHeight * 0.5))
+      if (below >= 220 || below >= r.top) Object.assign(style, { top: r.bottom - 4, maxHeight: Math.min(want, Math.max(120, below - 16)) })
+      else Object.assign(style, { bottom: window.innerHeight - r.top - 4, maxHeight: Math.min(want, Math.max(120, r.top - 16)) })
       const key = ++seq.current
       setPeek({ key, text, foot, style })
       if (load) load().then((full) => { if (typeof full === 'string' && full !== '') setPeek(p => (p && p.key === key ? { ...p, text: full } : p)) }).catch(() => {})
@@ -528,7 +529,7 @@ function CardsPage({ useCards, refresh }) {
   const flowing = mode === 'find' || mode === 'import'
   const empty = blank && !multi
   // 版式照 DSH 自带页面：标题在左上，主操作在右上，空状态在内容区居中。
-  return h('div', { className: 'sc-page' }, h('div', { className: 'sc-page-inner' },
+  return h('div', { className: 'sc-page' }, h('div', { className: `sc-page-inner${flowing ? ' sc-fill' : ''}` },
     h('header', { className: 'sc-head' },
       h('div', null,
         h('h1', null, '语言风格卡'),
@@ -551,7 +552,7 @@ function CardsPage({ useCards, refresh }) {
         h('button', { type: 'button', className: 'sc-btn sc-btn-lg', onClick: () => setMode('import') }, '手动导入')),
       h('p', { className: 'sc-sub' }, '也可以跳过。让它替你写点东西，再点回复下方的「改稿并记住」')),
 
-    !empty && h(React.Fragment, null,
+    !empty && !flowing && h(React.Fragment, null,
     multi && h('div', { className: 'sc-tabs', role: 'tablist' },
       cards.map(c => h('button', { key: c.id, type: 'button', role: 'tab', 'aria-selected': c.id === card.id, className: `sc-tab${c.id === card.id ? ' sc-tab-on' : ''}`, onClick: () => { setCurrent(c.id); setMode(null) } },
         c.name, c.pending > 0 && h('span', { className: 'sc-badge' }, c.pending)))),
