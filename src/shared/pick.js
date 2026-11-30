@@ -25,8 +25,31 @@ export function spread(items, n, round = 0) {
 }
 
 /**
+ * 不用模型就能看出来的「不是随手写的」：AI 助手生成的记录、复盘、纪要、调研，
+ * 通篇是标题、列表和表格，或者用第三人称称呼「用户」。这类文字不发给模型，直接不要。
+ * 返回原因；看不出来就返回空串，交给模型判断。
+ * 阈值是在带标签的样本上定的：40 篇本人写的帖子里只误伤 1 篇纯清单。
+ */
+export function looksGenerated(text) {
+  const head = String(text ?? '').slice(0, 3000)
+  const lines = head.split('\n').map(l => l.trim()).filter(Boolean)
+  const structured = lines.filter(l => /^(#{1,6}\s|[-*+]\s|\d+[.)]\s|\|.*\||>\s?)/.test(l)).length
+  if (lines.length >= 8 && structured / lines.length >= 0.6) return '通篇是标题和列表'
+  const third = head.match(/用户(原话|说|表示|反馈|要求|决定|同意|提到|没有|愿意|转述)|(?:^|[^a-z])the user\b/gi) ?? []
+  if (third.length >= 2) return '用第三人称写「用户」'
+  const labels = head.match(/\*\*[^*\n]{1,24}\*\*/g) ?? []
+  if (labels.length >= 4) return '通篇是加粗的小标题'
+  return ''
+}
+
+/** 同一个系列的标题：把数字抹掉后相同，比如按日期命名的周报、日记。 */
+const seriesOf = item => (item.title ? `${item.source}|${String(item.title).replace(/\d+/g, '#')}` : `id|${item.id}`)
+/** 短名单里同一个系列最多收几篇。样本要各有侧重，同一种东西收多了没有用。 */
+const SERIES_CAP = 2
+
+/**
  * 从模型判断过的候选里排出短名单，返回入选的 id 集合。
- * 只收模型认为像本人写的；各来源轮流出一篇，每个来源里分数高的先出；最多 cap 篇。
+ * 只收模型认为像本人写的；各来源轮流出一篇，每个来源里分数高的先出；同一个系列最多两篇；最多 cap 篇。
  * 写稿时一次能读进去的样本大约就是这个量，多导入的用不上。
  */
 export function shortlist(items, cap = 18) {
@@ -38,8 +61,18 @@ export function shortlist(items, cap = 18) {
   }
   const queues = [...groups.values()].map(g => g.map((item, i) => ({ item, i })).sort((a, b) => (b.item.score ?? 0) - (a.item.score ?? 0) || a.i - b.i).map(x => x.item))
   const out = new Set()
-  for (let i = 0; out.size < cap && queues.some(q => i < q.length); i++) {
-    for (const q of queues) if (i < q.length && out.size < cap) out.add(q[i].id)
+  const taken = new Map()
+  // 各来源轮流出；轮到的来源跳过已经收满的系列，拿下一篇。
+  for (let progressed = true; progressed && out.size < cap;) {
+    progressed = false
+    for (const q of queues) {
+      while (q.length > 0 && (taken.get(seriesOf(q[0])) ?? 0) >= SERIES_CAP) q.shift()
+      if (q.length === 0 || out.size >= cap) continue
+      const item = q.shift()
+      taken.set(seriesOf(item), (taken.get(seriesOf(item)) ?? 0) + 1)
+      out.add(item.id)
+      progressed = true
+    }
   }
   return out
 }

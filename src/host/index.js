@@ -9,6 +9,7 @@ import {
   DENOISE_SYSTEM, EXTRACT_SYSTEM, PICK_SYSTEM, TRIGGER_GUIDE, pickPrompt, cardDirectory, denoisePrompt, extractPrompt,
   parseJson, pickEdits, pickSamples, renderLoadResult, renderRules,
 } from './prompts.js'
+import { looksGenerated } from '../shared/pick.js'
 
 export const name = 'style-card'
 export const inject = ['tools', 'systemPrompt']
@@ -282,10 +283,13 @@ export function apply(ctx) {
       try { store.fillSampleSources(store.resolveCardId(cardId), known) } catch { /* 补不上不影响查找 */ }
       const have = new Set(store.samples(store.resolveCardId(cardId)).map(s => s.text.slice(0, 200)))
       const seen = new Set()
+      // 一眼就能看出是 AI 助手生成的记录、纪要：不占名额，也不发给模型。
+      let skipped = 0
       const fresh = groups.map(g => g.filter((r) => {
         const key = r.text.slice(0, 200)
         if (have.has(key) || seen.has(key)) return false
         seen.add(key)
+        if (looksGenerated(r.text) !== '') { skipped++; return false }
         return true
       }))
       const rows = shareSlots(fresh, SCAN_LIMIT).sort((a, b) => b.mtime - a.mtime)
@@ -296,7 +300,7 @@ export function apply(ctx) {
       // 还有没看过的：找到的总数比这次看的多。界面据此决定要不要给「换一批」。
       let found = 0
       for (const s of picked) { try { found += s.count() } catch { /* 当作 0 */ } }
-      return { scanId, more: found > candidates.length, candidates: candidates.map(({ text, ...rest }) => ({ ...rest, preview: text.slice(0, PREVIEW_CHARS), chars: text.length })) }
+      return { scanId, skipped, more: found > candidates.length + skipped, candidates: candidates.map(({ text, ...rest }) => ({ ...rest, preview: text.slice(0, PREVIEW_CHARS), chars: text.length })) }
     },
     /** 让模型判断一批候选像不像用户本人写的。只发每篇的开头。 */
     async 'scan/judge'({ scanId, ids, sessionId }, signal) {

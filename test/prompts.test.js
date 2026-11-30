@@ -79,5 +79,5 @@ test('挑选提示词：要求判断像不像本人写的，并打 1–5 分', (
   const text = pickPrompt([{ title: '周报', snippet: '这周做了三件事' }, { title: '转载', snippet: '来源：某某日报' }])
   assert.match(text, /【1】标题：周报\n这周做了三件事/)
   assert.match(text, /"score": 1 到 5/)
-  assert.match(text, /只有明显不是本人原创表达时才判 false/)
+  assert.match(text, /看不出是本人自己写的，就判 false/)
 })
