@@ -44,6 +44,12 @@ function createStore(initial) {
   }
 }
 
+/** 摘要里不显示 Markdown 的记号（# > ** - [[ ]] 这些），只留文字。预览弹窗里仍是原文。 */
+const plain = text => text
+  .replace(/^\s{0,3}(?:#{1,6}|>+|[-*+]|\d+\.)\s+/gm, '')
+  .replace(/^\s*[-*_]{3,}\s*$/gm, '')
+  .replace(/\*\*|__|`|\[\[|\]\]/g, '')
+  .replace(/\s+/g, ' ').trim()
 async function copyText(text) {
   try { await navigator.clipboard.writeText(text); return true } catch { /* 退回旧办法 */ }
   try {
@@ -506,7 +512,7 @@ function AutoFind({ cardId, onDone, onCancel, onManual }) {
     h('input', { type: 'checkbox', checked: item.keep, onChange: e => setKeep(c => (c.id === item.id ? e.target.checked : c.keep)) }),
     h('span', { className: 'sc-check-body' },
       h('span', { className: 'sc-cand-title' }, h('span', { className: 'sc-item-name' }, item.title), h('span', { className: 'sc-tag' }, item.source), !item.recommend && item.why && h('span', { className: 'sc-count' }, item.why)),
-      h('span', { className: 'sc-text sc-clamp sc-clamp-3' }, item.snippet.replace(/\s+/g, ' '))))
+      h('span', { className: 'sc-text sc-clamp sc-clamp-3' }, plain(item.snippet))))
   return h('div', { className: 'sc-import' },
     h('div', { className: 'sc-row sc-row-between sc-toolbar' },
       h('p', { className: 'sc-sub' }, error ? '' : main.length > 0 ? `看了 ${scan.items.length} 篇，挑出 ${main.length} 篇` : `看了 ${scan.items.length} 篇，没有找到像你写的`),
@@ -576,7 +582,7 @@ function RuleRow({ rule, cardId, run }) {
 }
 
 /** 范文在列表里显示的标题：导入时带着就用它，否则取正文第一行。 */
-const firstLine = text => text.trim().split('\n')[0].replace(/^#+\s*/, '').trim()
+const firstLine = text => plain(text.trim().split('\n')[0])
 const sampleTitle = s => (s.title || firstLine(s.text)).slice(0, 60)
 /** 范文从哪来。自动查找导入的带着具体位置；更早导入的没有记，只能说是哪种方式。 */
 const sampleWhere = (s) => {
@@ -588,7 +594,7 @@ const sampleWhere = (s) => {
 /** 标题取自第一行时，摘要从第二行起，免得同一句话出现两遍。 */
 const sampleSnippet = (s) => {
   const body = s.title ? s.text : s.text.trim().split('\n').slice(1).join(' ')
-  return body.replace(/\s+/g, ' ').trim()
+  return plain(body).slice(0, 400)
 }
 /** 范文默认显示几篇，其余收起。 */
 const SAMPLES_SHOWN = 5
