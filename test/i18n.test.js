@@ -17,7 +17,7 @@ test('英文环境：固定文案、带数字的文案都翻译；用户内容�
   assert.equal(tr('9 篇里有 7 篇像你写的，已选中'), '7 of 9 read like you and are selected')
   assert.equal(tr('导入 7 篇'), 'Import 7')
   assert.equal(tr('学到 1 条写法'), 'Learned 1 rule')
-  assert.equal(tr('记到「我的语言风格」'), 'Saved to “My writing style”')
+  assert.equal(tr('将加入「我的语言风格」'), 'Goes to “My writing style”')
   assert.equal(tr('今天把周报工具又砍了一半功能'), '今天把周报工具又砍了一半功能')
 })
 

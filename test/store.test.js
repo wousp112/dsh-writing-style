@@ -172,3 +172,21 @@ test('改动量序列只算真的改过字的改稿', () => {
   store.appendEdit('default', { draft: '今天下雨', final: '今天下雪' })
   assert.deepEqual(store.editRatios('default').map(e => e.ratio), [0.25])
 })
+
+test('范文带着标题和来源存下来；早先没记来源的能补上', () => {
+  const store = fresh()
+  store.addSamples('default', ['早先导入的一篇，没记来源'], 'scan')
+  store.addSamples('default', [{ text: '新导入的一篇', title: '周报', where: '桌面' }], 'scan')
+  store.addSamples('default', ['手动贴的一段'], 'paste')
+  let rows = store.samples('default')
+  assert.deepEqual(rows.map(r => [r.title, r.where]), [[undefined, undefined], ['周报', '桌面'], [undefined, undefined]])
+  // 一次查找读到了第一篇所在的文件：补上；没读到的不动；已经有来源的不改
+  const known = new Map([
+    ['早先导入的一篇，没记来源', { title: '旧笔记', where: 'Obsidian · 我的笔记' }],
+    ['新导入的一篇', { title: '别的名字', where: '文档' }],
+  ])
+  assert.equal(store.fillSampleSources('default', known), 1)
+  rows = store.samples('default')
+  assert.deepEqual(rows.map(r => [r.title, r.where]), [['旧笔记', 'Obsidian · 我的笔记'], ['周报', '桌面'], [undefined, undefined]])
+  assert.equal(store.fillSampleSources('default', known), 0)
+})

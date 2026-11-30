@@ -154,11 +154,33 @@ export class StyleCardStore {
     return index.cards.some(c => c.id === index.defaultCardId) ? index.defaultCardId : index.cards[0]?.id
   }
 
-  addSamples(id, texts, source) {
-    const rows = texts.map(text => ({ id: shortId('s'), text, source, importedAt: now() }))
+  /** items 可以是正文，也可以是 { text, title, where }：标题和具体来源一起存下来，列表里要显示。 */
+  addSamples(id, items, source) {
+    const rows = items.map((item) => {
+      const { text, title, where } = typeof item === 'string' ? { text: item } : item
+      return { id: shortId('s'), text, source, ...(title ? { title } : {}), ...(where ? { where } : {}), importedAt: now() }
+    })
     for (const row of rows) appendJsonl(this.file(id, 'samples.jsonl'), row)
     this.renderCardMd(id)
     return rows.length
+  }
+  /**
+   * 给早先导入、没记来源的范文补上标题和具体来源。
+   * known 是「正文开头 → { title, where }」，来自一次查找读到的文件。返回补了几篇。
+   */
+  fillSampleSources(id, known) {
+    const rows = this.samples(id)
+    let filled = 0
+    for (const row of rows) {
+      if (row.where) continue
+      const hit = known.get(row.text.slice(0, 200))
+      if (hit === undefined || !hit.where) continue
+      row.where = hit.where
+      if (!row.title && hit.title) row.title = hit.title
+      filled++
+    }
+    if (filled > 0) writeJsonl(this.file(id, 'samples.jsonl'), rows)
+    return filled
   }
   removeSample(id, sampleId) {
     writeJsonl(this.file(id, 'samples.jsonl'), this.samples(id).filter(s => s.id !== sampleId))
@@ -266,7 +288,7 @@ export class StyleCardStore {
       const why = r.status === 'superseded' ? `被 ${r.superseded_by} 替代${r.superseded_reason ? `：${r.superseded_reason}` : ''}` : '已删除'
       lines.push(`### ~~[${r.id}] ${r.rule}~~（${why}）`, '', `- 改前：${r.before}`, `- 改后：${r.after}`, '')
     }
-    lines.push(`## 真稿样本（${this.samples(id).length} 篇，见 samples.jsonl）`, '')
+    lines.push(`## 范文（${this.samples(id).length} 篇，见 samples.jsonl）`, '')
     writeAtomic(this.file(id, 'card.md'), lines.join('\n'))
   }
 }

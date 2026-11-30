@@ -121,30 +121,6 @@ export function apply(ctx) {
   }
   /** 一次辅助调用最长等多久。不跟着页面请求的信号走：桌面版里那个信号可能提前中断。 */
   const ASK_TIMEOUT_MS = 120_000
-  /**
-   * 重试时顺带记下网络请求为什么失败。模型服务只报「transport failed」，不给原因，
-   * 而桌面版没有日志可查，所以在重试的那一次里看一眼 fetch 抛了什么。只记不改。
-   */
-  const probe = { users: 0, original: undefined, calls: 0, errors: [] }
-  const describe = (e) => {
-    const c = e?.cause
-    return [e?.name, e?.message, c?.code ?? c?.name, c?.message].filter(x => typeof x === 'string' && x !== '').join(' ').slice(0, 200)
-  }
-  function watchFetch() {
-    if (probe.users++ === 0) {
-      probe.original = globalThis.fetch; probe.calls = 0; probe.errors = []
-      const original = probe.original
-      globalThis.fetch = function (input, init) {
-        probe.calls++
-        let host = ''
-        try { host = new URL(typeof input === 'string' ? input : input?.url ?? String(input)).host } catch { /* 不是网址就不记 */ }
-        const p = original.call(this, input, init)
-        p.catch((e) => { probe.errors.push(`${host} ${describe(e)}`) })
-        return p
-      }
-    }
-    return () => { if (--probe.users === 0) globalThis.fetch = probe.original }
-  }
   async function askModel(sessionId, system, text, _signal, { fast = false } = {}) {
     const llm = ctx.get('llm')
     if (llm === undefined) throw new Error('DSH 的模型服务不可用')
@@ -171,12 +147,10 @@ export function apply(ctx) {
     // 最低强度的调用不成功时，用默认配置再试一次；超时不重试，免得让人等两遍。
     try { return await run(true) } catch (first) {
       if (first?.name === 'TimeoutError' || first?.name === 'AbortError') throw new Error('模型太久没有回应')
-      const unwatch = watchFetch()
       try { return await run(false) } catch (second) {
         const a = String(first?.message ?? first), b = String(second?.message ?? second)
-        const net = probe.calls === 0 ? '请求没有发出' : probe.errors.length > 0 ? `网络：${probe.errors[0]}` : ''
-        throw new Error(`${a === b ? b : `${b}（最低强度时：${a}）`}${net ? `；${net}` : ''}`)
-      } finally { unwatch() }
+        throw new Error(a === b ? b : `${b}（最低强度时：${a}）`)
+      }
     }
   }
 
@@ -302,6 +276,10 @@ export function apply(ctx) {
       const jobs = picked.map(s => s.list(SCAN_LIMIT, turn))
       if (typeof folder === 'string' && folder.trim() !== '') jobs.push(listFolder(folder.trim(), SCAN_LIMIT))
       const groups = await Promise.all(jobs)
+      const names = Object.fromEntries(sources.map(s => [s.id, s.name]))
+      // 顺手给早先导入、没记来源的范文补上来源：这次读到的文件里有它，就知道它是哪来的。
+      const known = new Map(groups.flat().map(r => [r.text.slice(0, 200), { title: r.title, where: r.where ?? names[r.source] }]))
+      try { store.fillSampleSources(store.resolveCardId(cardId), known) } catch { /* 补不上不影响查找 */ }
       const have = new Set(store.samples(store.resolveCardId(cardId)).map(s => s.text.slice(0, 200)))
       const seen = new Set()
       const fresh = groups.map(g => g.filter((r) => {
@@ -312,7 +290,6 @@ export function apply(ctx) {
       }))
       const rows = shareSlots(fresh, SCAN_LIMIT).sort((a, b) => b.mtime - a.mtime)
       const scanId = `scan_${Date.now().toString(36)}`
-      const names = Object.fromEntries(sources.map(s => [s.id, s.name]))
       const candidates = rows.map((r, i) => ({ id: `c${i}`, title: r.title, source: r.where ?? names[r.source] ?? '文件夹', path: r.path, snippet: r.text.slice(0, SNIPPET_CHARS), text: r.text }))
       scans.clear() // 同一时间只保留一次查找
       scans.set(scanId, candidates)
@@ -343,9 +320,10 @@ export function apply(ctx) {
     async 'scan/import'({ scanId, ids, cardId }) {
       const all = scans.get(scanId)
       if (all === undefined) throw new Error('这次查找已过期，请重新查找')
-      const texts = all.filter(c => (Array.isArray(ids) ? ids : []).includes(c.id)).map(c => c.text.slice(0, SAMPLE_MAX_CHARS))
-      if (texts.length === 0) throw new Error('没有选中任何一篇')
-      const added = store.addSamples(store.resolveCardId(cardId), texts, 'scan')
+      const picked = all.filter(c => (Array.isArray(ids) ? ids : []).includes(c.id))
+        .map(c => ({ text: c.text.slice(0, SAMPLE_MAX_CHARS), title: c.title, where: c.source }))
+      if (picked.length === 0) throw new Error('没有选中任何一篇')
+      const added = store.addSamples(store.resolveCardId(cardId), picked, 'scan')
       scans.delete(scanId)
       return { added }
     },
