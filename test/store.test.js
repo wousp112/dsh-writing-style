@@ -226,3 +226,17 @@ test('又出现一次：不新增，只在原来那条上记次数、存这次�
   assert.match(readFileSync(store.file('default', 'card.md'), 'utf8'), /不过写但（出现 3 次）/)
   assert.equal(store.noteRepeat('default', 'r_9999', {}), false)
 })
+
+test('同一份改稿学第二遍不算又出现', () => {
+  const store = fresh()
+  const edit = store.appendEdit('default', { sessionId: 's', messageId: 'm', draft: '初稿', final: '终稿' })
+  const [p] = store.addPending('default', edit.id, [candidate('句子要短')])
+  assert.equal(store.noteRepeat('default', p.id, { before: 'a', after: 'b', editId: edit.id }), false)
+  assert.equal(store.noteRepeat('default', p.id, { before: 'a', after: 'b', editId: 'e_2' }), true)
+  assert.equal(store.noteRepeat('default', p.id, { before: 'a', after: 'b', editId: 'e_2' }), false)
+  const rule = store.resolvePending('default', p.id, 'accept')
+  assert.equal(store.noteRepeat('default', rule.id, { editId: edit.id }), false)
+  assert.equal(store.noteRepeat('default', rule.id, { editId: 'e_2' }), false)
+  assert.equal(store.noteRepeat('default', rule.id, { editId: 'e_3' }), true)
+  assert.equal(store.rules('default')[0].count, 3)
+})

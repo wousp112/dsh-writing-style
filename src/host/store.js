@@ -225,11 +225,18 @@ export class StyleCardStore {
    */
   noteRepeat(id, targetId, { before = '', after = '', editId } = {}) {
     const example = { before, after, edit_id: editId, at: now() }
+    // 同一份改稿学第二遍（重试、再打开改过的稿重新学）不算又出现：它本来就来自这份改稿，或者这份改稿已经记过。
+    const add = (target, sourceEdit) => {
+      if (editId !== undefined && (editId === sourceEdit || (target.repeat_edits ?? []).includes(editId))) return false
+      target.count = (target.count ?? 1) + 1
+      if (editId !== undefined) target.repeat_edits = [...(target.repeat_edits ?? []), editId]
+      if (before || after) target.examples = [...(target.examples ?? []), example]
+      return true
+    }
     const rules = this.rules(id)
     const rule = rules.find(r => r.id === targetId && r.status === 'active')
     if (rule !== undefined) {
-      rule.count = (rule.count ?? 1) + 1
-      if (before || after) rule.examples = [...(rule.examples ?? []), example]
+      if (!add(rule, rule.source?.edit_id)) return false
       writeJsonl(this.file(id, 'rules.jsonl'), rules)
       this.renderCardMd(id)
       return true
@@ -237,9 +244,7 @@ export class StyleCardStore {
     const path = this.file(id, 'pending.jsonl')
     const all = readJsonl(path)
     const item = all.find(p => p.id === targetId && p.status === 'pending')
-    if (item === undefined) return false
-    item.count = (item.count ?? 1) + 1
-    if (before || after) item.examples = [...(item.examples ?? []), example]
+    if (item === undefined || !add(item, item.editId)) return false
     writeJsonl(path, all)
     return true
   }
@@ -258,7 +263,7 @@ export class StyleCardStore {
       rule = {
         id: `r_${String(rules.length + 1).padStart(4, '0')}`, rule: item.rule, before: item.before, after: item.after,
         ...(item.evidence ? { evidence: item.evidence } : {}),
-        ...(item.count > 1 ? { count: item.count } : {}), ...(item.examples?.length ? { examples: item.examples } : {}),
+        ...(item.count > 1 ? { count: item.count } : {}), ...(item.examples?.length ? { examples: item.examples } : {}), ...(item.repeat_edits?.length ? { repeat_edits: item.repeat_edits } : {}),
         source: { type: 'edit', edit_id: item.editId }, status: 'active',
         superseded_by: null, superseded_reason: null, created_at: now(),
       }
