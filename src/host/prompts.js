@@ -50,7 +50,7 @@ export function pickSamples(samples, task, budget) {
 
 export function renderRules(rules) {
   return rules.filter(r => r.status === 'active')
-    .map(r => [`[${r.id}] ${r.rule}`, r.before ? `  改前：${r.before}` : '', r.after ? `  改后：${r.after}` : '', !r.before && !r.after && r.evidence ? `  依据：${r.evidence}` : ''].filter(Boolean).join('\n')).join('\n\n')
+    .map(r => [`[${r.id}] ${r.rule}${r.count > 1 ? `（改稿里出现过 ${r.count} 次）` : ''}`, r.before ? `  改前：${r.before}` : '', r.after ? `  改后：${r.after}` : '', !r.before && !r.after && r.evidence ? `  依据：${r.evidence}` : ''].filter(Boolean).join('\n')).join('\n\n')
 }
 
 /** 历史改稿对：从最近的往回取，取到字符预算为止，再按时间正序给出。 */
@@ -101,7 +101,8 @@ const COUNT_ROWS = [['exclamations', '感叹号'], ['questions', '问号'], ['em
  */
 export function renderStats({ draft, final }) {
   const rows = []
-  if (Math.abs(draft.sentencesPerLine - final.sentencesPerLine) >= 0.5) rows.push(`平均一行写几句：初稿 ${draft.sentencesPerLine}，终稿 ${final.sentencesPerLine}`)
+  // 行数没变时，一行几句的变化只是句子数的变化（比如两稿都是一整段），不算排版习惯。
+  if (draft.lines !== final.lines && Math.abs(draft.sentencesPerLine - final.sentencesPerLine) >= 0.5) rows.push(`平均一行写几句：初稿 ${draft.sentencesPerLine}，终稿 ${final.sentencesPerLine}`)
   const share = s => (s.lines === 0 ? 0 : s.linesEndingWithPunct / s.lines)
   if (Math.abs(share(draft) - share(final)) >= 0.4) rows.push(`行末带句号、问号、叹号的行：初稿 ${draft.lines} 行里有 ${draft.linesEndingWithPunct} 行，终稿 ${final.lines} 行里有 ${final.linesEndingWithPunct} 行`)
   for (const [k, label] of COUNT_ROWS) if (draft[k] !== final[k]) rows.push(`${label}：初稿 ${draft[k]} 个，终稿 ${final[k]} 个`)

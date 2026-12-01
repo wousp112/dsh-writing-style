@@ -10,7 +10,7 @@ import {
   parseJson, pickEdits, pickSamples, renderLoadResult, renderRules,
 } from './prompts.js'
 import { looksGenerated } from '../shared/pick.js'
-import { markChanges, missingIds, textStats } from '../shared/changes.js'
+import { joinUnits, markChanges, missingIds, textStats } from '../shared/changes.js'
 
 export const name = 'style-card'
 export const inject = ['tools', 'systemPrompt']
@@ -262,7 +262,7 @@ export function apply(ctx) {
           got.rules.push(...more.rules)
         } catch { /* 第一轮的结果照常用 */ }
       }
-      const textOf = new Map([...marked.removed, ...marked.added].map(u => [u.id, u.text]))
+      const unitOf = new Map([...marked.removed, ...marked.added].map(u => [u.id, u]))
       // 每一处改动在稿子里的位置（0–1）：有终稿句子的按终稿算，整句删掉的按它在初稿里的位置算。
       const num = x => Number(x.slice(1))
       const place = c => (c.f.length > 0 ? Math.min(...c.f.map(num)) / (marked.added.length + 1) : Math.min(...c.d.map(num)) / (marked.removed.length + 1))
@@ -271,10 +271,20 @@ export function apply(ctx) {
       const waitingIds = new Set(waiting.map(p => p.id))
       const seenText = new Set()
       let known = 0
+      const noted = new Set()
       const candidates = []
       for (const r of got.rules) {
         // 卡里已经有、或者已经在等确认的，不重复提。
-        if (activeRule.has(r.sameAs) || waitingIds.has(r.sameAs)) { known++; continue }
+        // 是同一条的，在原来那条上记一次「又出现了」，并存下这次的改前改后。
+        if (activeRule.has(r.sameAs) || waitingIds.has(r.sameAs)) {
+          const at = r.from.map(n => changeOf.get(n)).find(Boolean)
+          const sorted = list => [...list].sort((x, y) => num(x) - num(y)).map(x => unitOf.get(x))
+          // 同一次改稿里几条都指向同一条时，只记一次。
+          if (!noted.has(r.sameAs)) store.noteRepeat(id, r.sameAs, { before: at ? joinUnits(sorted(at.d)) : '', after: at ? joinUnits(sorted(at.f)) : '', editId: edit.id })
+          noted.add(r.sameAs)
+          known++
+          continue
+        }
         const key = r.rule.replace(/[\s，。、,.!！“”"'「」]/g, '')
         if (seenText.has(key)) continue
         seenText.add(key)
@@ -283,8 +293,8 @@ export function apply(ctx) {
         candidates.push({
           rule: r.rule,
           // 原句由程序按编号取，不用模型抄写的，保证和稿子一字不差。
-          before: first ? first.d.map(x => textOf.get(x)).join('\n') : '',
-          after: first ? first.f.map(x => textOf.get(x)).join('\n') : '',
+          before: first ? joinUnits([...first.d].sort((x, y) => num(x) - num(y)).map(x => unitOf.get(x))) : '',
+          after: first ? joinUnits([...first.f].sort((x, y) => num(x) - num(y)).map(x => unitOf.get(x))) : '',
           count: places.length, evidence: r.evidence,
           order: first ? first.order : Number.MAX_SAFE_INTEGER,
           // 只保留确实存在的旧规则 id，模型编出来的丢掉。

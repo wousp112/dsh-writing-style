@@ -219,6 +219,31 @@ export class StyleCardStore {
     return rows
   }
 
+  /**
+   * 新学到的写法和已有的一条完全相同：不新增，在那条上记一次「又出现了」，并存下这次的改前改后。
+   * 已有的那条可以是生效的写法，也可以是还在待确认的。写法文字和原来的改前改后都不动。
+   */
+  noteRepeat(id, targetId, { before = '', after = '', editId } = {}) {
+    const example = { before, after, edit_id: editId, at: now() }
+    const rules = this.rules(id)
+    const rule = rules.find(r => r.id === targetId && r.status === 'active')
+    if (rule !== undefined) {
+      rule.count = (rule.count ?? 1) + 1
+      if (before || after) rule.examples = [...(rule.examples ?? []), example]
+      writeJsonl(this.file(id, 'rules.jsonl'), rules)
+      this.renderCardMd(id)
+      return true
+    }
+    const path = this.file(id, 'pending.jsonl')
+    const all = readJsonl(path)
+    const item = all.find(p => p.id === targetId && p.status === 'pending')
+    if (item === undefined) return false
+    item.count = (item.count ?? 1) + 1
+    if (before || after) item.examples = [...(item.examples ?? []), example]
+    writeJsonl(path, all)
+    return true
+  }
+
   /** 用户确认或忽略一条候选。确认时：新规则入卡，冲突的旧规则标停用并注明被谁替代。 */
   resolvePending(id, pendingId, action) {
     const path = this.file(id, 'pending.jsonl')
@@ -233,6 +258,7 @@ export class StyleCardStore {
       rule = {
         id: `r_${String(rules.length + 1).padStart(4, '0')}`, rule: item.rule, before: item.before, after: item.after,
         ...(item.evidence ? { evidence: item.evidence } : {}),
+        ...(item.count > 1 ? { count: item.count } : {}), ...(item.examples?.length ? { examples: item.examples } : {}),
         source: { type: 'edit', edit_id: item.editId }, status: 'active',
         superseded_by: null, superseded_reason: null, created_at: now(),
       }
@@ -286,7 +312,7 @@ export class StyleCardStore {
     const lines = [`# ${card.name}`, '', `适用：${card.whenToUse || '（未填）'}`, `不适用：${card.notFor || '（未填）'}`, '',
       '> 本文件由插件生成，只供阅读。要改规则，请在 DSH 的「语言风格卡」页面操作，或直接改同目录的 rules.jsonl。', '', '## 生效规则', '']
     for (const r of rules.filter(x => x.status === 'active')) {
-      lines.push(`### [${r.id}] ${r.rule}`, '', ...(r.before || r.after ? [`- 改前：${r.before}`, `- 改后：${r.after}`] : r.evidence ? [`- 依据：${r.evidence}`] : []), '')
+      lines.push(`### [${r.id}] ${r.rule}${r.count > 1 ? `（出现 ${r.count} 次）` : ''}`, '', ...(r.before || r.after ? [`- 改前：${r.before}`, `- 改后：${r.after}`] : r.evidence ? [`- 依据：${r.evidence}`] : []), '')
     }
     const off = rules.filter(x => x.status !== 'active')
     if (off.length > 0) lines.push('## 已停用规则', '')

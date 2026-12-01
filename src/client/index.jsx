@@ -814,7 +814,7 @@ function RuleRow({ rule, cardId, run }) {
   const save = run(async () => { await api('rule/update', { cardId, ruleId: rule.id, rule: draft }); setDraft(null) })
   return h('div', { className: 'sc-rule' },
     draft === null
-      ? h('div', { className: 'sc-rule-head' }, h('div', { className: 'sc-rule-title' }, rule.rule),
+      ? h('div', { className: 'sc-rule-head' }, h('div', { className: 'sc-rule-title' }, rule.rule, rule.count > 1 && h('span', { className: 'sc-times' }, `${rule.count} 处`)),
         h('div', { className: 'sc-row-tight sc-quiet' },
           h(IconBtn, { label: '编辑', onClick: () => setDraft(rule.rule) }, icon('IconEditOutlineRegular', PencilIcon)),
           h(IconBtn, { label: '删除', onClick: run(() => api('rule/status', { cardId, ruleId: rule.id, status: 'deleted' })) }, icon('IconTrashOutlineRegular', TrashIcon))))

@@ -82,6 +82,8 @@ test('整体对比只列差别明显的，不给篇幅', () => {
   assert.match(lines, /平均一行写几句：初稿 4，终稿 1/)
   assert.match(lines, /行末带句号、问号、叹号的行：初稿 1 行里有 1 行，终稿 4 行里有 0 行/)
   assert.doesNotMatch(lines, /字数/)
+  // 两稿都是一整段：一行几句的变化只是句子多了少了，不列。
+  assert.doesNotMatch(renderStats(pair('甲。乙。丙。', '甲。乙。丙。丁。').stats), /平均一行/)
 })
 
 test('已有写法：生效的和待确认的都列出来，停用的不列', () => {
@@ -123,4 +125,9 @@ test('挑选提示词：要求判断像不像本人写的，并打 1–5 分', (
   assert.match(text, /【1】标题：周报\n这周做了三件事/)
   assert.match(text, /"score": 1 到 5/)
   assert.match(text, /看不出是本人自己写的，就判 false/)
+})
+
+test('写稿时给模型的写法带上出现过几次', () => {
+  assert.match(renderRules([{ id: 'r_0001', rule: '句子要短', status: 'active', count: 3 }]), /\[r_0001\] 句子要短（改稿里出现过 3 次）/)
+  assert.doesNotMatch(renderRules([{ id: 'r_0001', rule: '句子要短', status: 'active' }]), /出现过/)
 })

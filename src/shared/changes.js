@@ -83,9 +83,20 @@ export function markChanges(draft, final) {
   const [keptA, keptB] = keptIndexes(a.map(u => sameKey(u.text)), b.map(u => sameKey(u.text)))
   const removed = [], added = []
   const tagsA = new Map(), tagsB = new Map()
-  a.forEach((u, k) => { if (!keptA.has(k)) { const id = `D${removed.length + 1}`; removed.push({ id, text: u.text }); tagsA.set(k, id) } })
-  b.forEach((u, k) => { if (!keptB.has(k)) { const id = `F${added.length + 1}`; added.push({ id, text: u.text }); tagsB.set(k, id) } })
+  a.forEach((u, k) => { if (!keptA.has(k)) { const id = `D${removed.length + 1}`; removed.push({ id, text: u.text, row: u.row }); tagsA.set(k, id) } })
+  b.forEach((u, k) => { if (!keptB.has(k)) { const id = `F${added.length + 1}`; added.push({ id, text: u.text, row: u.row }); tagsB.set(k, id) } })
   return { removed, added, draftTagged: retag(draft, a, tagsA), finalTagged: retag(final, b, tagsB) }
+}
+
+/** 几句拼回原文的样子：同一行的接着写（英文之间补空格），不同行的换行。存改前改后的原句用，保证和稿子一致。 */
+export function joinUnits(units) {
+  let out = ''
+  units.forEach((u, k) => {
+    if (k === 0) out = u.text
+    else if (u.row !== units[k - 1].row) out += `\n${u.text}`
+    else out += `${/[\x21-\x7e]$/.test(out) ? ' ' : ''}${u.text}`
+  })
+  return out
 }
 
 const EMOJI = /\p{Extended_Pictographic}/gu

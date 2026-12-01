@@ -1,7 +1,7 @@
 // 逐句对比的测试。全部是虚构内容。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { markChanges, missingIds, normalizeId, splitUnits, textStats } from '../src/shared/changes.js'
+import { joinUnits, markChanges, missingIds, normalizeId, splitUnits, textStats } from '../src/shared/changes.js'
 
 const texts = units => units.map(u => u.text)
 
@@ -15,8 +15,8 @@ test('切句：中文句末标点、换行都断；列表记号跟后面的话�
 
 test('只改了一句：只给这一句编号，没动的不带记号', () => {
   const m = markChanges('第一句没动。第二句要改一下。第三句没动。\n\n第二段没动', '第一句没动。第二句改过了。第三句没动。\n\n第二段没动\n新加一行')
-  assert.deepEqual(m.removed, [{ id: 'D1', text: '第二句要改一下。' }])
-  assert.deepEqual(m.added, [{ id: 'F1', text: '第二句改过了。' }, { id: 'F2', text: '新加一行' }])
+  assert.deepEqual(m.removed, [{ id: 'D1', text: '第二句要改一下。', row: 0 }])
+  assert.deepEqual(m.added, [{ id: 'F1', text: '第二句改过了。', row: 0 }, { id: 'F2', text: '新加一行', row: 3 }])
   assert.equal(m.draftTagged, '第一句没动。【D1】第二句要改一下。第三句没动。\n\n第二段没动')
   assert.equal(m.finalTagged, '第一句没动。【F1】第二句改过了。第三句没动。\n\n第二段没动\n【F2】新加一行')
 })
@@ -51,4 +51,11 @@ test('核对漏项：模型没提到的编号都找得出来，写法不规范�
   assert.equal(normalizeId('f 12'), 'F12')
   assert.equal(normalizeId(3, 'D'), 'D3')
   assert.equal(normalizeId('没有数字'), '')
+})
+
+test('几句拼回原文：同一行接着写，不同行换行，英文之间补空格', () => {
+  const m = markChanges('甲。乙。', '但山顶那一下，值了。下次还去。\n另起一行')
+  assert.equal(joinUnits(m.added), '但山顶那一下，值了。下次还去。\n另起一行')
+  assert.equal(joinUnits(markChanges('a.', 'It works. Ship it.').added), 'It works. Ship it.')
+  assert.equal(joinUnits([]), '')
 })

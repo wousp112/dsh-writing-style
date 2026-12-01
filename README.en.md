@@ -46,7 +46,7 @@ When it reads right, click "Copy & remember":
 - It compares the draft and your final text sentence by sentence and looks at every change. However many kinds of change you made, that is how many rules it proposes. There is no cap. Changes to facts (dates, numbers, names) do not become rules.
 - The panel groups rules by change: the sentence before and after on top, the rules learned from it below. Your comments are its first-hand evidence for why you changed something.
 - All proposed rules start selected. Untick the ones you do not want and click "Add to card" once. If you do not, nothing is saved.
-- Rules the card already has are not proposed again.
+- Rules the card already has are not proposed again; the existing rule records one more occurrence, and the card page shows how many times it has come up.
 
 ![After copying: what changed and what was learned](docs/images/en-candidates.png)
 
