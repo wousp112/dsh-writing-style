@@ -92,7 +92,7 @@ dsh plugin --profile web add github:wousp112/dsh-writing-style
 
 Restart DSH afterwards.
 
-The full flow runs on DSH web `0.2.2-rc.1`. On `0.2.2-rc.5`, loading, automatic finding, import and page actions are verified. The full flow has not been tested on the desktop app yet. Restart DSH after updating the plugin.
+The full flow runs on DSH web `0.2.2-rc.1`. On `0.2.2-rc.5`, loading, automatic finding, import and page actions are verified. On the desktop app `0.2.2-rc.1`, the editing flow works end to end: the card is read while drafting, the draft opens in the right panel, you edit it, the final text is copied, rules are learned and added to the card. Restart DSH after updating the plugin.
 
 ## Compared with ChatGPT "Writing Style"
 
